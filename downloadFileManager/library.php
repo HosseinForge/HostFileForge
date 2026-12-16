@@ -40,6 +40,7 @@ header('Cache-Control: no-store');
 <html lang="<?= I18n::locale() ?>" dir="<?= I18n::direction() ?>">
 <head>
     <meta charset="UTF-8">
+    <?php require_once dirname(__DIR__) . '/lib/ApplicationShell.php'; ApplicationShell::preferencesHead(); ?>
     <?php I18n::assets(); ?>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="<?= e($csrf) ?>">
@@ -47,17 +48,17 @@ header('Cache-Control: no-store');
     <link rel="stylesheet" href="assets/css/style.css">
     <link rel="stylesheet" href="assets/css/library.css">
     <script defer src="assets/js/library.js"></script>
+    <?php ApplicationShell::head(); ?>
 </head>
-<body class="localized-page">
-<?php SiteBranding::header(); I18n::selector(); ?>
+<body class="localized-page hff-page">
+<?php ApplicationShell::start('library'); ?>
 <main class="container media-library" data-folder="<?= e($folder) ?>" data-job="<?= e($id) ?>" data-undo="<?= e($undo) ?>">
     <header class="top-bar">
         <h1><?= th('کتابخانهٔ رسانه') ?></h1>
-        <nav aria-label="<?= th('بخش‌های HostFileForge') ?>">
+        <div class="hff-context-links">
             <a href="downloadFileManager.php?<?= e(buildQuery(['path' => $folder])) ?>"><?= th('مدیریت فایل') ?></a>
-            <a href="operations.php"><?= th('مرکز عملیات') ?></a>
             <a href="uploads.php?<?= e(buildQuery(['path' => $folder])) ?>"><?= th('آپلود') ?></a>
-        </nav>
+        </div>
     </header>
     <p><?= th('پوشهٔ جاری') ?> <bdi><?= e($folder === '' ? '/' : $folder) ?></bdi></p>
     <div class="media-layout">
@@ -134,6 +135,6 @@ header('Cache-Control: no-store');
         <div id="media-result"></div>
     </section>
 </main>
-<?php SiteBranding::footer(); ?>
+<?php ApplicationShell::end(); ?>
 </body>
 </html>

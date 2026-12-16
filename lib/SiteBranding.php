@@ -107,7 +107,7 @@ final class SiteBranding
         echo '<script src="' . escape_html(self::asset('assets/js/site-branding.js')) . '" defer></script>';
     }
 
-    public static function header(): void
+    public static function header(?string $fallbackPage = null): void
     {
         $branding = self::get();
         $default = escape_html(self::asset(self::LOGO));
@@ -115,7 +115,8 @@ final class SiteBranding
         $label = '<img alt="" width="32" height="32" referrerpolicy="no-referrer" src="' . $logo
             . '" data-default-logo="' . $default . '"><bdi>' . escape_html($branding['name']) . '</bdi>';
         echo '<div class="site-brand">';
-        echo $branding['url'] === null ? $label : '<a href="' . escape_html($branding['url']) . '" rel="noreferrer">' . $label . '</a>';
+        $url = $branding['url'] ?? ($fallbackPage === null ? null : I18n::basePath() . $fallbackPage);
+        echo $url === null ? $label : '<a href="' . escape_html($url) . '" rel="noreferrer">' . $label . '</a>';
         echo '</div>';
     }
 

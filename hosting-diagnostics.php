@@ -80,15 +80,17 @@ header('Content-Security-Policy: ' . SiteBranding::imagePolicy());
 <html lang="<?= I18n::locale() ?>" dir="<?= I18n::direction() ?>">
 <head>
     <meta charset="UTF-8">
+    <?php require_once __DIR__ . '/lib/ApplicationShell.php'; ApplicationShell::preferencesHead(); ?>
     <?php I18n::assets(); ?>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= SiteBranding::title(t('تشخیص هاست')) ?></title>
     <link rel="stylesheet" href="assets/css/style.css">
+    <?php ApplicationShell::head(); ?>
 </head>
-<body class="localized-page">
-<?php SiteBranding::header(); I18n::selector(); ?>
+<body class="localized-page hff-page">
+<?php ApplicationShell::start('diagnostics'); ?>
 <main class="container diagnostics">
-    <h2><?= th('تشخیص هاست') ?></h2>
+    <h1><?= th('تشخیص هاست') ?></h1>
     <p><?= th('آزمون فعال دادهٔ مصنوعی را در پوشه‌های جدا ایجاد می‌کند و درخواست شبکه نمی‌فرستد. سنجش I/O حداکثر ۱ MiB در هر ریشه می‌نویسد.') ?></p>
     <div class="diagnostics-controls">
         <form method="post">
@@ -107,8 +109,6 @@ header('Content-Security-Policy: ' . SiteBranding::imagePolicy());
             <a href="?format=json"><?= th('خروجی JSON') ?></a>
             <a href="?format=txt"><?= th('خروجی TXT') ?></a>
         <?php endif; ?>
-        <a href="remote-downloader.php"><?= th('بازگشت به دانلودر') ?></a>
-        <a href="optimizer.php"><?= th('بهینه‌سازی هوشمند هاست') ?></a>
     </div>
     <div class="diagnostics-scroll">
         <table>
@@ -126,6 +126,6 @@ header('Content-Security-Policy: ' . SiteBranding::imagePolicy());
         </table>
     </div>
 </main>
-<?php SiteBranding::footer(); ?>
+<?php ApplicationShell::end(); ?>
 </body>
 </html>

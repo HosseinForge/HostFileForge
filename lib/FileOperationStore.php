@@ -83,6 +83,19 @@ final class FileOperationStore
         return $headers;
     }
 
+    public static function existingHeaders(): array
+    {
+        $parent = StorageInitializer::privateApplicationPath(FILMBAZ, 'file-manager');
+        $root = $parent . '/durable';
+        if (!self::exists($root)) {
+            return [];
+        }
+        foreach ([$parent, $root, $root . '/jobs'] as $directory) {
+            self::inspectPrivateDirectory($directory);
+        }
+        return self::headers($root);
+    }
+
     public static function header(string $root, string $id): ?array
     {
         $header = self::read($root . '/jobs/' . self::id($id) . '.job', self::HEADER_LIMIT);

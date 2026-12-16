@@ -8,9 +8,11 @@ final class ProgressManager
         'paused', 'cancelled', 'deleting_partial', 'deleted_partial',
     ];
 
-    public function __construct()
+    public function __construct(bool $initialize = true)
     {
-        StorageInitializer::ensureRole('state');
+        if ($initialize) {
+            StorageInitializer::ensureRole('state');
+        }
     }
 
     public function destination(string $dir, string $name, bool $create = false): string

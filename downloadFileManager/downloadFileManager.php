@@ -81,22 +81,21 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
 <html lang="<?= I18n::locale() ?>" dir="<?= I18n::direction() ?>">
 <head>
     <meta charset="UTF-8">
+    <?php require_once dirname(__DIR__) . '/lib/ApplicationShell.php'; ApplicationShell::preferencesHead(); ?>
     <?php I18n::assets(); ?>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="<?= e($csrf) ?>">
     <title><?= SiteBranding::title(t('مدیریت فایل')) ?></title>
     <link rel="stylesheet" href="assets/css/style.css">
+    <?php ApplicationShell::head(); ?>
 </head>
-<body class="localized-page">
-<?php SiteBranding::header(); I18n::selector(); ?>
-<div class="container">
-    <header class="top-bar"><h1><?= th('مدیریت فایل') ?></h1><nav aria-label="<?= th('بخش‌های HostFileForge') ?>">
+<body class="localized-page hff-page">
+<?php ApplicationShell::start('files'); ?>
+<main class="container">
+    <header class="top-bar"><h1><?= th('مدیریت فایل') ?></h1><div class="hff-context-links">
         <a href="uploads.php?<?= e(buildQuery(['path' => $currentPath])) ?>"><?= th('آپلود فایل') ?></a>
         <a href="library.php?<?= e(buildQuery(['path' => $currentPath])) ?>"><?= th('کتابخانهٔ رسانه') ?></a>
-        <a href="operations.php"><?= th('مرکز عملیات فایل') ?></a>
-        <a href="operations.php?tab=trash"><?= th('سطل زباله') ?></a>
-        <a href="../remote-downloader.php"><?= th('دانلودر HostFileForge') ?></a>
-    </nav></header>
+        </div></header>
     <div id="current-path" data-path="<?= e($currentPath) ?>" hidden></div>
     <div class="toolbar" role="group" aria-label="<?= th('عملیات فایل') ?>">
         <button type="button" class="btn" data-command="mkdir"><?= th('+ پوشهٔ جدید') ?></button>
@@ -186,9 +185,9 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
             <div class="toolbar"><button type="button" id="operation-close"><?= th('بستن') ?></button><button type="submit" class="btn" id="operation-confirm"><?= th('تأیید') ?></button></div>
         </form>
     </dialog>
-</div>
+</main>
 
 <script src="assets/js/app.js"></script>
-<?php SiteBranding::footer(); ?>
+<?php ApplicationShell::end(); ?>
 </body>
 </html>

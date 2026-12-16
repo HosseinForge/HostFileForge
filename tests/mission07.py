@@ -292,7 +292,7 @@ class EnvironmentWeb(browser.BrowserTest):
             token = re.search(rb'name="csrf" value="([a-f0-9]+)"', response.read())[1].decode()
         with self.request(session, 'login.php', {'username': 'environment-user', 'password': self.password,
                           'csrf': token}) as response:
-            self.assertTrue(response.geturl().endswith('/remote-downloader.php'))
+            self.assertTrue(response.geturl().endswith('/dashboard.php'))
         result = php("require 'bootstrap.php'; echo FILMBAZ['username'];", self.h.env)
         self.assertEqual(result.stdout, b'environment-user')
         for target in ('server-private.env', 'config.php', 'tools/setup-password.php'):

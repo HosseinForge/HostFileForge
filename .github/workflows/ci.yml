@@ -41,7 +41,7 @@ jobs:
                   subprocess.run([tool, option, file], check=True)
           PY
       - name: PHPStan Level 3
-        run: phpstan analyse --level=3 --no-progress lib bootstrap.php config.php login.php locale.php downloadFileManager worker.php hosting-diagnostics.php api.php logout.php optimizer.php remote-downloader.php templates tools/setup-password.php
+        run: phpstan analyse --level=3 --no-progress lib bootstrap.php config.php login.php dashboard.php locale.php downloadFileManager worker.php hosting-diagnostics.php api.php logout.php optimizer.php remote-downloader.php templates tools/setup-password.php
       - name: Locale parity, configuration and security regression
         run: |
           python tests/mission07.py Configuration Localization.test_preferences_and_authentication_rotation Localization.test_invalid_cookie_and_fail_closed EnvironmentWeb.test_web_cli_and_environment_exclusion
@@ -100,3 +100,40 @@ jobs:
           python ops/package_release.py --public --output .ci-output/HostFileForge_Public_Source.zip --manifest .ci-output/PUBLIC_SOURCE_MANIFEST.json
           python -m zipfile -t .ci-output/HostFileForge_Release.zip
           python -m zipfile -t .ci-output/HostFileForge_Public_Source.zip
+
+  browser-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+        with:
+          php-version: '8.4'
+          extensions: curl, fileinfo, zip
+          coverage: none
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24.12.0'
+          package-manager-cache: false
+      - name: Fetch pinned browser and accessibility checker
+        env:
+          CFT_VERSION: 159.0.8154.107
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --fail --silent --show-error --location --retry 2 \
+            --output chromium.zip "https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/linux64/chrome-headless-shell-linux64.zip"
+          printf 'd8f428d4ac9dee30ee6b8e5027fafbf2  chromium.zip\n' | md5sum --check
+          unzip -q chromium.zip
+          curl --proto '=https' --fail --silent --show-error --location --retry 2 \
+            --output axe.min.js 'https://cdn.jsdelivr.net/npm/axe-core@4.10.3/axe.min.js'
+          printf '880970c081707360e64f34cea25ff91892f5bc95675b0776925b9709dd8a68bb  axe.min.js\n' | sha256sum --check
+          "$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell" --version
+      - name: PHP dashboard, shell, RTL and accessibility smoke
+        env:
+          HFF_TEST_CHROME_NO_SANDBOX: '1'
+        run: |
+          python tests/application_shell.py \
+            --chrome "$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell" \
+            --axe "$RUNNER_TEMP/axe.min.js"

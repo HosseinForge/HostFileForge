@@ -104,7 +104,7 @@ async function run() {
         if (screenshots) await fs.mkdir(screenshots, {recursive: true});
         await navigate('login.php', '.login-form');
         assert.equal(await evaluate('document.documentElement.lang + "/" + document.documentElement.dir'), 'en/ltr');
-        assert.match(await evaluate('document.querySelector(".login-box h2").textContent'), /Sign in/);
+        assert.match(await evaluate('document.querySelector(".login-box h1").textContent'), /Sign in/);
         if (brand) {
             if (brandLocale === 'fa') await language('fa');
             assert.equal(await evaluate('document.querySelector(".site-brand bdi").textContent'), brand);
@@ -121,7 +121,8 @@ async function run() {
         await evaluate('document.querySelector("#username").value = "admin";'
             + 'document.querySelector("#password").value = ' + JSON.stringify(password)
             + '; document.querySelector(".login-form").requestSubmit();');
-        await waitFor(() => evaluate('document.readyState === "complete" && Boolean(document.querySelector("#downloadForm"))'), 'signed-in Downloader');
+        await waitFor(() => evaluate('document.readyState === "complete" && Boolean(document.querySelector(".hff-overview"))'), 'signed-in Overview');
+        await navigate('remote-downloader.php', '#downloadForm');
         assert.equal(await evaluate('document.documentElement.lang'), 'fa');
         await capture('downloader-fa');
         await language('en');
@@ -147,7 +148,7 @@ async function run() {
             await viewport(1440, 900);
         }
         await navigate('hosting-diagnostics.php', '.diagnostics');
-        assert.match(await evaluate('document.querySelector(".diagnostics h2").textContent'), /Hosting Diagnostics/);
+        assert.match(await evaluate('document.querySelector(".diagnostics h1").textContent'), /Hosting Diagnostics/);
         await language('fa');
         assert.deepEqual(errors, []);
         console.log('Chrome sign-in, language switching, authenticated pages and both mobile directions verified.');

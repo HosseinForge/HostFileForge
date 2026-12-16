@@ -3,7 +3,7 @@
 require_once __DIR__ . '/bootstrap.php';
 
 if (isLoggedIn()) {
-    header('Location: remote-downloader.php');
+    header('Location: dashboard.php');
     exit;
 }
 
@@ -78,7 +78,7 @@ if ($method === 'POST') {
             touch_session();
             session_write_close();
             LockManager::release($lock);
-            header('Location: remote-downloader.php', true, 303);
+            header('Location: dashboard.php', true, 303);
             exit;
         }
         $rate['addresses'][$bucket] = $failures + 1;
@@ -96,182 +96,7 @@ if ($method === 'POST') {
         LockManager::release($lock);
     }
 }
-header('Content-Security-Policy: ' . SiteBranding::imagePolicy());
-?>
-<!DOCTYPE html>
-<html lang="<?= I18n::locale() ?>" dir="<?= I18n::direction() ?>">
-<head>
-    <meta charset="UTF-8">
-    <?php I18n::assets(); ?>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?= SiteBranding::title(t('branding.login')) ?></title>
-    <link rel="stylesheet" href="assets/css/style.css">
-
-    <style>
-        * {
-            box-sizing: border-box;
-        }
-
-        body {
-            margin: 0;
-            padding: 0;
-        }
-
-        .login-box {
-            max-width: 420px;
-            margin: 80px auto;
-            padding: 40px 35px;
-            background: #fff;
-            border-radius: 12px;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.1);
-        }
-
-        .login-box h2 {
-            text-align: center;
-            margin-bottom: 35px;
-            color: #333;
-            font-size: 22px;
-        }
-
-        .login-form {
-            display: grid;
-            gap: 24px;
-            width: 100%;
-        }
-
-        .form-group {
-            width: 100%;
-            display: block;
-            margin: 0;
-            padding: 0;
-        }
-
-        .form-group label {
-            display: block;
-            width: 100%;
-            text-align: start;
-            margin: 0 0 8px 0;
-            padding: 0;
-            font-weight: bold;
-            color: #555;
-            font-size: 14.5px;
-        }
-
-        .form-group input,
-        .form-group input[type="text"],
-        .form-group input[type="password"] {
-            display: block;
-            width: 100%;
-            max-width: 100%;
-            height: 52px;
-            margin: 0;
-            padding: 14px 16px;
-            border: 2px solid #ddd;
-            border-radius: 6px;
-            font-size: 16px;
-            line-height: normal;
-            direction: ltr;
-            text-align: left;
-            background: #fff;
-            outline: none;
-            appearance: none;
-            -webkit-appearance: none;
-            transition: all 0.3s;
-        }
-
-        .form-group input:focus {
-            border-color: #28a745;
-            box-shadow: 0 0 0 3px rgba(40, 167, 69, 0.15);
-        }
-
-        button {
-            width: 100%;
-            padding: 15px;
-            background: #28a745;
-            color: white;
-            border: none;
-            border-radius: 6px;
-            font-size: 16px;
-            font-weight: bold;
-            cursor: pointer;
-            margin-top: 10px;
-        }
-
-        button:hover {
-            background: #218838;
-        }
-
-        .error {
-            color: #dc3545;
-            background: #f8d7da;
-            padding: 12px;
-            border-radius: 6px;
-            text-align: center;
-            margin-bottom: 18px;
-        }
-
-        .success-msg {
-            color: #155724;
-            background: #d4edda;
-            padding: 12px;
-            border-radius: 6px;
-            text-align: center;
-            margin-bottom: 18px;
-        }
-
-        .login-help {
-            text-align: center;
-            margin-top: 25px;
-            color: #666;
-            font-size: 13px;
-        }
-
-        @media (max-width: 480px) {
-            .login-box {
-                max-width: calc(100% - 30px);
-                margin: 40px auto;
-                padding: 30px 22px;
-            }
-        }
-    </style>
-</head>
-
-<body class="localized-page">
-<?php SiteBranding::header(); I18n::selector(); ?>
-<div class="container login-box">
-    <h2><?= th('branding.login') ?></h2>
-
-    <?php if ($success): ?>
-        <div class="success-msg">
-            <?= htmlspecialchars($success, ENT_QUOTES, 'UTF-8') ?>
-        </div>
-    <?php endif; ?>
-
-    <?php if ($error): ?>
-        <div class="error">
-            <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?>
-        </div>
-    <?php endif; ?>
-
-    <form method="POST" class="login-form">
-        <input type="hidden" name="csrf" value="<?= escape_html(csrf_token()) ?>">
-        <div class="form-group">
-            <label for="username"><?= th('نام کاربری:') ?></label>
-            <input id="username" type="text" name="username" value="admin" required autofocus autocomplete="username">
-        </div>
-
-        <div class="form-group">
-            <label for="password"><?= th('رمز عبور:') ?></label>
-            <input id="password" type="password" name="password" required maxlength="1024" autocomplete="current-password">
-        </div>
-
-        <button type="submit"><?= th('ورود') ?></button>
-    </form>
-
-    <p class="login-help">
-        <?= th('نام کاربری و رمز عبور را می‌توانید از مدیریت سایت دریافت کنید.') ?>
-    </p>
-</div>
-<?php SiteBranding::footer(); ?>
-</body>
-</html>
+header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; "
+    . SiteBranding::imagePolicy());
+require __DIR__ . '/templates/login-page.php';
+renderLoginPage($error, $success);

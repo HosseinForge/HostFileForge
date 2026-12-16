@@ -1,4 +1,5 @@
 :root {
+  /* Shared by the authenticated application, login, and the design prototype. */
   color-scheme: light;
   --surface-canvas: #f1f5f9;
   --surface: #fff;
@@ -58,7 +59,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="system"] {
+  :root[data-theme="system"], :root:not([data-theme]) {
     color-scheme: dark;
     --surface-canvas: #0e1826; --surface: #172538; --surface-subtle: #111e2e; --surface-hover: #21374e;
     --ink: #e8f0f8; --muted: #adbed1; --border: #35495f; --control-border: #718ba4;

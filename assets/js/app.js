@@ -415,11 +415,6 @@ url.addEventListener('input', () => {
         }
     }, 500);
 });
-const menu = byId('popupMenu');
-byId('menuBtn').addEventListener('click', () => menu.classList.toggle('show'));
-document.addEventListener('click', event => {
-    if (!menu.contains(event.target) && event.target !== byId('menuBtn')) menu.classList.remove('show');
-});
 document.addEventListener('keydown', event => {
     if (event.key === 'Escape') menu.classList.remove('show');
 });

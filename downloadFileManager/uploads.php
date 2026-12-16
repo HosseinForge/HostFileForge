@@ -19,6 +19,7 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
 <html lang="<?= I18n::locale() ?>" dir="<?= I18n::direction() ?>">
 <head>
     <meta charset="UTF-8">
+    <?php require_once dirname(__DIR__) . '/lib/ApplicationShell.php'; ApplicationShell::preferencesHead(); ?>
     <?php I18n::assets(); ?>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="<?= e($csrf) ?>">
@@ -27,22 +28,22 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
     <link rel="stylesheet" href="assets/css/uploads.css">
     <script defer src="assets/js/upload-hash.js"></script>
     <script defer src="assets/js/uploads.js"></script>
+    <?php ApplicationShell::head(); ?>
 </head>
-<body class="localized-page">
-<?php SiteBranding::header(); I18n::selector(); ?>
+<body class="localized-page hff-page">
+<?php ApplicationShell::start('uploads'); ?>
 <main class="container uploads">
     <header class="top-bar">
         <h1><?= th('مدیریت آپلودها') ?></h1>
-        <nav aria-label="<?= th('مدیریت فایل') ?>">
+        <div class="hff-context-links">
             <a href="downloadFileManager.php?<?= e(buildQuery(['path' => $path])) ?>"><?= th('مدیریت فایل') ?></a>
-            <a href="operations.php"><?= th('مرکز عملیات فایل') ?></a>
-        </nav>
+        </div>
     </header>
     <p><?= th('پس از بستن مرورگر بایت تازه‌ای ارسال نمی‌شود. برای ادامه، همان فایل را دوباره انتخاب کنید. Worker فایل‌های کامل را بررسی و منتشر می‌کند.') ?></p>
     <section class="upload-setup" aria-label="<?= th('انتخاب فایل و مقصد') ?>">
         <div class="upload-destination">
             <label for="upload-folder"><?= th('پوشهٔ مقصد') ?></label>
-            <input id="upload-folder" value="<?= e($path) ?>" placeholder="ریشهٔ دانلود" maxlength="760">
+            <input id="upload-folder" value="<?= e($path) ?>" placeholder="<?= th('ریشهٔ دانلود') ?>" maxlength="760">
             <button type="button" id="upload-picker"><?= th('انتخاب پوشه') ?></button>
             <button type="button" id="upload-mkdir"><?= th('ساخت پوشهٔ مقصد') ?></button>
         </div>
@@ -73,6 +74,6 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
         <form method="dialog"><button><?= th('بستن') ?></button></form>
     </dialog>
 </main>
-<?php SiteBranding::footer(); ?>
+<?php ApplicationShell::end(); ?>
 </body>
 </html>

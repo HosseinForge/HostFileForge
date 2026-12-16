@@ -44,21 +44,21 @@ $states = [
 <html lang="<?= I18n::locale() ?>" dir="<?= I18n::direction() ?>">
 <head>
     <meta charset="UTF-8">
+    <?php require_once dirname(__DIR__) . '/lib/ApplicationShell.php'; ApplicationShell::preferencesHead(); ?>
     <?php I18n::assets(); ?>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title><?= SiteBranding::title(t('بهینه‌سازی هوشمند هاست')) ?></title>
     <link rel="stylesheet" href="assets/css/style.css">
     <link rel="stylesheet" href="assets/css/optimizer.css">
     <script defer src="assets/js/optimizer.js"></script>
+    <?php ApplicationShell::head(); ?>
 </head>
-<body class="localized-page">
-<?php SiteBranding::header(); I18n::selector(); ?>
+<body class="localized-page hff-page">
+<?php ApplicationShell::start('optimizer'); ?>
 <main class="container diagnostics optimizer">
     <header class="optimizer-header">
         <h1><?= th('بهینه‌سازی هوشمند هاست') ?></h1>
         <nav aria-label="<?= th('مسیرهای پنل') ?>">
-            <a href="remote-downloader.php"><?= th('دانلودر') ?></a>
-            <a href="hosting-diagnostics.php"><?= th('تشخیص هاست') ?></a>
             <?php if (isset($environment)): ?>
                 <a href="?format=json"><?= th('خروجی JSON') ?></a>
                 <a href="?format=txt"><?= th('خروجی TXT') ?></a>
@@ -245,6 +245,6 @@ $states = [
     </section>
     <?php endif; ?>
 </main>
-<?php SiteBranding::footer(); ?>
+<?php ApplicationShell::end(); ?>
 </body>
 </html>

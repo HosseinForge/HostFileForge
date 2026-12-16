@@ -5,7 +5,7 @@ final class I18n
 {
     private const DEFAULT = 'en';
     private const LANGUAGES = ['en' => ['English', 'ltr'], 'fa' => ['فارسی', 'rtl']];
-    private const ROOT_PAGES = ['login.php', 'remote-downloader.php', 'hosting-diagnostics.php', 'optimizer.php'];
+    private const ROOT_PAGES = ['login.php', 'dashboard.php', 'remote-downloader.php', 'hosting-diagnostics.php', 'optimizer.php'];
     private const MANAGER_PAGES = ['downloadFileManager.php', 'operations.php', 'uploads.php', 'library.php'];
 
     public static function valid(string $locale): bool

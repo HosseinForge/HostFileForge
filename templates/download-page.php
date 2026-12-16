@@ -5,31 +5,19 @@
 <html lang="<?= I18n::locale() ?>" dir="<?= I18n::direction() ?>">
 <head>
     <meta charset="UTF-8">
+    <?php require_once dirname(__DIR__) . '/lib/ApplicationShell.php'; ApplicationShell::preferencesHead(); ?>
     <?php I18n::assets(); ?>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="<?= escape_html(csrf_token()) ?>">
     <title><?= SiteBranding::title($pageTitle ?? t('دانلود فایل روی هاست')) ?></title>
     <link rel="stylesheet" href="assets/css/style.css">
+    <?php ApplicationShell::head(); ?>
 </head>
-<body class="localized-page">
-<?php SiteBranding::header(); I18n::selector(); ?>
-<div class="container">
+<body class="localized-page hff-page">
+<?php ApplicationShell::start('downloads'); ?>
+<main class="container">
 
-    <div class="header-row">
-        <h2><?= th('دانلود فایل روی هاست') ?></h2>
-        <div class="menu-container">
-            <button class="menu-btn" id="menuBtn" title="<?= th('منو') ?>">⋮</button>
-            <div class="popup-menu" id="popupMenu">
-                <form action="logout.php" method="post">
-                    <input type="hidden" name="csrf" value="<?= escape_html(csrf_token()) ?>">
-                    <button class="menu-item logout-menu" type="submit"><?= th('خروج') ?></button>
-                </form>
-                <a href="downloadFileManager/downloadFileManager.php" class="menu-item"><?= th('مدیریت فایل') ?></a>
-                <a href="hosting-diagnostics.php" class="menu-item"><?= th('تشخیص هاست') ?></a>
-                <a href="optimizer.php" class="menu-item"><?= th('بهینه‌سازی هوشمند هاست') ?></a>
-            </div>
-        </div>
-    </div>
+    <h1><?= th('دانلود فایل روی هاست') ?></h1>
 
     <label for="jobSelect"><?= th('دانلودهای ذخیره‌شده') ?></label>
     <select id="jobSelect"><option value=""><?= th('دانلود جدید') ?></option></select>
@@ -67,9 +55,9 @@
 
     <div class="status" id="statusText" role="status"></div>
     <div class="error-msg" id="errorMsg"></div>
-</div>
+</main>
 
 <script src="assets/js/app.js"></script>
-<?php SiteBranding::footer(); ?>
+<?php ApplicationShell::end(); ?>
 </body>
 </html>

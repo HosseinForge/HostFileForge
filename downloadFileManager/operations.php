@@ -203,23 +203,18 @@ if ($tab === 'jobs' && $method === 'GET' && request_string($_GET, 'view') === 'l
 <html lang="<?= I18n::locale() ?>" dir="<?= I18n::direction() ?>">
 <head>
     <meta charset="UTF-8">
+    <?php require_once dirname(__DIR__) . '/lib/ApplicationShell.php'; ApplicationShell::preferencesHead(); ?>
     <?php I18n::assets(); ?>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= SiteBranding::title($tab === 'trash' ? t('سطل زباله') : t('مرکز عملیات فایل')) ?></title>
     <link rel="stylesheet" href="assets/css/style.css">
+    <?php ApplicationShell::head(); ?>
 </head>
-<body class="localized-page">
-<?php SiteBranding::header(); I18n::selector(); ?>
+<body class="localized-page hff-page">
+<?php ApplicationShell::start($tab === 'trash' ? 'trash' : 'operations'); ?>
 <main class="container queue-page">
     <header class="top-bar">
         <h1><?= $tab === 'trash' ? t('سطل زباله') : t('مرکز عملیات فایل') ?></h1>
-        <nav aria-label="<?= th('بخش‌های HostFileForge') ?>">
-            <a href="downloadFileManager.php"><?= th('مدیریت فایل') ?></a>
-            <a href="operations.php"<?= $tab === 'jobs' ? ' aria-current="page"' : '' ?>><?= th('مرکز عملیات فایل') ?></a>
-            <a href="uploads.php"><?= th('مدیریت آپلودها') ?></a>
-            <a href="library.php"><?= th('کتابخانهٔ رسانه') ?></a>
-            <a href="operations.php?tab=trash"<?= $tab === 'trash' ? ' aria-current="page"' : '' ?>><?= th('سطل زباله') ?></a>
-        </nav>
     </header>
     <?php if (is_array($flash)): ?>
         <div class="alert <?= !empty($flash['error']) ? 'error' : 'success' ?>" role="status"><?= e($flash['message']) ?>
@@ -258,7 +253,7 @@ if ($tab === 'jobs' && $method === 'GET' && request_string($_GET, 'view') === 'l
     <?php endif; ?>
 </main>
 <script src="assets/js/operations.js" defer></script>
-<?php SiteBranding::footer(); ?>
+<?php ApplicationShell::end(); ?>
 </body>
 </html>
 <?php

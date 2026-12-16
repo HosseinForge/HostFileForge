@@ -42,20 +42,23 @@ RUNTIME = (
     "LICENSE", "THIRD_PARTY_NOTICES.md", "ENV_MIGRATION_GUIDE.md",
     "lib/project.json", "lib/ProjectIdentity.php", "lib/SiteBranding.php",
     "assets/brand/hostfileforge.svg", "assets/brand/favicon.svg", "assets/js/site-branding.js",
+    "dashboard.php", "lib/ApplicationShell.php", "lib/DashboardSnapshot.php", "templates/login-page.php",
+    "assets/css/design-tokens.css", "assets/css/components.css", "assets/css/application-shell.css",
+    "assets/js/preferences.js", "assets/js/application-shell.js",
 )
 PUBLIC = (
     ".gitignore", ".gitattributes", "README.md", "README.fa.md", "CONTRIBUTING.md", "SECURITY.md",
     "CODE_OF_CONDUCT.md", "CHANGELOG.md", "ROADMAP.md", "assets/brand/mit.svg",
     ".github/workflows/ci.yml", ".github/dependabot.yml", ".github/ISSUE_TEMPLATE/bug_report.yml",
     ".github/ISSUE_TEMPLATE/feature_request.yml", ".github/PULL_REQUEST_TEMPLATE.md",
-    "ops/package_release.py", "ops/directory-noreplace.c",
+    "ops/package_release.py", "ops/directory-noreplace.c", "DESIGN.md",
 )
 GUIDES = ("architecture", "security", "cpanel", "user-guide", "troubleshooting", "branding", "directory-operations")
 PUBLIC_TESTS = (
     "transfer.py", "browser.py", "file_manager.py", "file_manager_driver.php", "file_operations_persistent.py",
     "file_operations_driver.php", "media_library.py", "uploads.py", "hash_vectors.js", "drive.php", "fault-drive.php",
     "crash-drive.php", "initialization.py", "optimizer_web.py", "mission07.py", "mission07_browser.cjs", "branding.py",
-    "directory_helper_acceptance.php", "directory_helper_container.sh",
+    "directory_helper_acceptance.php", "directory_helper_container.sh", "application_shell.py", "application_shell_browser.cjs",
 )
 SCREENSHOTS = ("login-en", "login-fa", "downloader-en", "downloader-fa", "file-manager",
                "uploads", "operations", "trash", "media-library", "optimizer", "mobile", "branding-en", "branding-fa")

@@ -3,4 +3,4 @@ name: hostfileforge-visual-qa
 description: Use when testing HostFileForge layouts, prototype interactions, accessibility or regressions in browser screenshots.
 ---
 
-Take a synthetic loopback baseline. Use the local browser runner from `DESIGN.md`, inspect actual captures at narrow and wide layouts, and show before and after evidence. Test RTL/LTR, theme persistence, native keyboard behavior, focus return and failure states. Record the browser version and distinguish axe, manual findings and unavailable coverage. Keep captures private.
+Take a synthetic loopback baseline. Use `tests/application_shell.py` when testing actual PHP pages and retain the static prototype for design comparison. Inspect narrow and wide captures, including failure states, RTL/LTR, appearance persistence, keyboard controls and focus return. Record the browser version and keep captures private.

@@ -48,14 +48,14 @@ class BrowserTest(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        self.url = f"http://127.0.0.1:{port}/"
+        self.url = f"http://127.0.0.1:{port}/" + getattr(self, "web_prefix", "")
         startup_log = self.h.path / "php-server.stderr"
         with startup_log.open("wb") as errors:
             self.app = subprocess.Popen(
                 # Tests rewrite the private PHP fixture during a server run, sometimes within one timestamp tick.
                 [transfer.PHP, "-d", "opcache.enable=0", "-d", "session.save_path=" + str(self.sessions),
                  "-d", "memory_limit=" + getattr(self, "php_memory_limit", "128M"), "-S", f"127.0.0.1:{port}",
-                 "-t", str(transfer.ROOT)],
+                 "-t", str(getattr(self, "document_root", transfer.ROOT))],
                 cwd=transfer.ROOT, env=self.h.env, stdout=subprocess.DEVNULL, stderr=errors,
             )
         self.addCleanup(self.stop, self.app)

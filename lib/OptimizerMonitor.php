@@ -183,6 +183,56 @@ final class OptimizerMonitor
         return self::scheduler($buckets['worker'] ?? []);
     }
 
+    /** @return array{at: int, scheduled: bool}|null Latest recorded worker event, without initializing storage or locks. */
+    public static function observedWorker(): ?array
+    {
+        $root = StorageInitializer::optimizerPath(FILMBAZ);
+        $metrics = $root . '/metrics';
+        if (!FileOperationStore::exists($metrics)) {
+            return null;
+        }
+        StorageInitializer::inspectDirectory($metrics);
+        $latest = null;
+        foreach ([$root . self::FILE . '.1', $root . self::FILE] as $path) {
+            $entry = self::entry($path);
+            if ($entry === null || $entry['size'] > self::FILE_LIMIT) {
+                continue;
+            }
+            $file = self::open($path, 'rb');
+            if ($file === false) {
+                continue;
+            }
+            try {
+                $offset = max(0, $entry['size'] - 65536);
+                if (fseek($file, $offset) !== 0) {
+                    continue;
+                }
+                $tail = stream_get_contents($file, 65536);
+                if ($tail === false) {
+                    continue;
+                }
+                $lines = explode("\n", $tail);
+                if ($offset !== 0) {
+                    array_shift($lines);
+                }
+                array_pop($lines); // Ignore a concurrent writer's incomplete record.
+                foreach ($lines as $line) {
+                    $row = json_decode($line, true, 4);
+                    $at = $row['at'] ?? null;
+                    $execution = $row['execution'] ?? null;
+                    if (($row['event'] ?? null) === 'worker' && is_int($at) && $at <= time()
+                        && $at >= time() - self::RETENTION && $at >= ($latest['at'] ?? 0)
+                        && in_array($execution, ['cli', 'cron'], true)) {
+                        $latest = ['at' => $at, 'scheduled' => $execution === 'cron'];
+                    }
+                }
+            } finally {
+                fclose($file);
+            }
+        }
+        return $latest;
+    }
+
     private static function snapshot(string $root, array $events = ['step', 'control', 'worker']): array
     {
         $buckets = [];
