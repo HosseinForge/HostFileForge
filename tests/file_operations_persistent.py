@@ -516,6 +516,27 @@ class DurableOperations(unittest.TestCase):
         self.assertEqual(second.read_bytes(), b'original')
         self.assertEqual((self.root / 'second (1).mkv').read_bytes(), first.read_bytes())
 
+    def test_merge_paused_copy_cancels_before_replacement(self):
+        source, target = self.root / 'cancel-source', self.root / 'cancel-target'
+        source.mkdir()
+        target.mkdir()
+        fixture = b'copy checkpoint fixture' * 65536
+        leaf = source / 'replace.mkv'
+        leaf.write_bytes(fixture)
+        destination = target / leaf.name
+        destination.write_bytes(b'old target')
+        args = ('copy', source.name, target.name, 'merge_overwrite')
+        token = self.call('merge-preview', *args)['preview_token']
+        job = self.call('merge-enqueue', *args, token)
+        self.crash(job['id'], 'after_checkpoint', control='pause')
+        self.finish(job['id'], 'paused')
+        self.assertEqual(destination.read_bytes(), b'old target')
+        self.call('control', job['id'], 'cancel')
+        self.finish(job['id'], 'cancelled')
+        self.assertEqual(destination.read_bytes(), b'old target')
+        self.assertEqual(hashlib.sha256(leaf.read_bytes()).digest(), hashlib.sha256(fixture).digest())
+        self.assertFalse((self.h.state / 'file-manager' / 'durable' / 'staging' / job['id']).exists())
+
     @unittest.skipUnless(platform.system() == 'Linux', 'Linux scalability observation')
     def test_metadata_inventory_small_tree_and_bounded_rejection(self):
         source = self.root / 'many-files'
