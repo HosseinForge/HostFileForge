@@ -9,7 +9,7 @@ final class FileOperationRunner
     private string $source;
     private ?string $target;
     private string $stage;
-    private ?FileManagerOperations $directoryPublisher = null;
+    private ?DirectoryPublication $directoryPublisher = null;
     private const RETRYABLE = ['fo_space', 'fo_quota', 'fo_write', 'fm_sync', 'fm_source_remove', 'fm_publish_io',
         'storage', 'metadata'];
 
@@ -148,9 +148,9 @@ final class FileOperationRunner
 
     private function prepareDirectoryPublisher(): void
     {
-        if ($this->job['directory'] && $this->job['destination'] !== null) {
-            $this->directoryPublisher ??= new FileManagerOperations(new ProgressManager());
-            $this->directoryPublisher->requireDirectoryPublication();
+        if ($this->job['directory'] && $this->target !== null) {
+            $this->directoryPublisher ??= new DirectoryPublication();
+            $this->directoryPublisher->requireTarget($this->target);
         }
     }
 
@@ -165,10 +165,13 @@ final class FileOperationRunner
             throw self::conflict('fm_source_changed', 'هویت مبدأ پس از پذیرش عملیات تغییر کرده است.');
         }
         $snapshot = $this->detail['snapshot'] ?? null;
+        $started = hrtime(true);
         if ($snapshot === null) {
             $snapshot = FileOperationPayload::snapshot($this->source, $this->job['source'] !== null);
+            $this->timing('inventory_ms', $started);
         } else {
             FileOperationPayload::assertSource($snapshot, $this->source);
+            $this->timing('validation_ms', $started);
         }
         $root = $snapshot['entries'][0];
         if ($root['identity'] !== $this->detail['initial_identity'] || $root['ctime'] !== $this->detail['initial_ctime']) {
@@ -230,6 +233,7 @@ final class FileOperationRunner
         if (!$alreadyPublished) {
             $this->prepareDirectoryPublisher();
             $directoryPublisher = $this->directoryPublisher;
+            $started = hrtime(true);
             FileOperationPayload::assertSource($this->detail['snapshot'], $this->source);
             if ($this->detail['copy_payload']) {
                 FileOperationPayload::assertStage($this->detail, $this->stage);
@@ -238,6 +242,7 @@ final class FileOperationRunner
             if ($entry === null || ($planned !== null && !FileManagerState::matches($entry, $planned))) {
                 throw self::conflict('fm_payload_changed', 'هویت دادهٔ آمادهٔ انتشار تغییر کرده است.');
             }
+            $this->timing('validation_ms', $started);
             if ($this->job['phase'] === 'ready') {
                 $planned = FileManagerState::identity($entry);
                 $this->detail['publication_identity'] = $planned;
@@ -266,14 +271,12 @@ final class FileOperationRunner
                 self::confirm($payload, $planned);
                 $this->assertPublicSource();
                 FileOperationPayload::assertSource($this->detail['snapshot'], $this->source, false);
-                if ($this->job['directory'] && $this->job['destination'] === null && FileOperationStore::exists($target)) {
-                    throw self::conflict('fm_exists', 'مقصد عملیات از قبل وجود دارد.');
-                }
+                $started = hrtime(true);
                 $ok = $this->job['directory']
-                    ? ($directoryPublisher === null
-                        ? ($this->job['destination'] === null && @rename($payload, $target))
-                        : $directoryPublisher->publishDirectory($payload, $target))
+                    ? $directoryPublisher !== null
+                        && $directoryPublisher->publish($payload, $target, $this->deadline - microtime(true))
                     : @link($payload, $target);
+                $this->timing('publication_ms', $started);
                 if (!$ok) {
                     if (FileOperationStore::exists($target)) {
                         throw self::conflict('fm_exists', 'مقصد عملیات از قبل وجود دارد.');
@@ -686,6 +689,11 @@ final class FileOperationRunner
         $started = hrtime(true);
         FileOperationStore::saveDetail($this->root, $this->detail);
         $this->job['journal_ms'] = round(($this->job['journal_ms'] ?? 0) + (hrtime(true) - $started) / 1e6, 3);
+    }
+
+    private function timing(string $field, int|float $started): void
+    {
+        $this->job[$field] = round(($this->job[$field] ?? 0) + (hrtime(true) - $started) / 1e6, 3);
     }
 
     private function save(): void

@@ -16,11 +16,10 @@ if (FILMBAZ['download_dir'] !== $fixture . '/dl' || FILMBAZ['state_dir'] !== $fi
 }
 StorageInitializer::ensure();
 
-function probeDirectoryPublication(string $runtime, string $fixture): array
+function probeDirectoryPublication(string $fixture): array
 {
-    require_once $runtime . '/downloadFileManager/lib/Operations.php';
-    $publisher = new FileManagerOperations(new ProgressManager());
-    $publisher->requireDirectoryPublication();
+    $publisher = new DirectoryPublication();
+    $publisher->requireAt($fixture);
     $source = $fixture . '/publication-source';
     $target = $fixture . '/publication-target';
     mkdir($source);
@@ -28,9 +27,9 @@ function probeDirectoryPublication(string $runtime, string $fixture): array
     file_put_contents($source . '/sentinel', 'source fixture');
 
     // An empty destination exposes accidental replacement by portable POSIX rename.
-    $replaced = $publisher->publishDirectory($source, $target);
+    $replaced = $publisher->publish($source, $target);
     $preserved = is_file($source . '/sentinel') && !file_exists($target . '/sentinel');
-    $published = !$replaced && rmdir($target) && $publisher->publishDirectory($source, $target);
+    $published = !$replaced && rmdir($target) && $publisher->publish($source, $target);
     return ['replaced' => $replaced, 'preserved' => $preserved, 'published' => $published,
         'content' => $published ? file_get_contents($target . '/sentinel') : null, 'source_exists' => is_dir($source)];
 }
@@ -46,7 +45,7 @@ try {
                 return;
             }
             $effect = $argv[7] ?? 'crash';
-            if ($effect !== 'crash') {
+            if ($effect !== 'crash' && $effect !== 'race') {
                 throw new JobError($effect, 'Injected fixture fault.');
             }
             $marker = $fixture . '/file-operation-crash';
@@ -54,6 +53,17 @@ try {
             $encoded = json_encode(['point' => $point, 'bytes' => $bytes, 'peak_php_bytes' => memory_get_peak_usage(true)], JSON_THROW_ON_ERROR);
             if (file_put_contents($temporary, $encoded) !== strlen($encoded) || !rename($temporary, $marker)) {
                 throw new RuntimeException('Unable to write the fixture marker.');
+            }
+            if ($effect === 'race') {
+                $deadline = microtime(true) + 10;
+                do {
+                    if (is_file($marker . '.resume')) {
+                        return;
+                    }
+                    usleep(10000);
+                    clearstatcache(true, $marker . '.resume');
+                } while (microtime(true) < $deadline);
+                throw new RuntimeException('Fixture competitor failed to release the publication barrier.');
             }
             for (;;) {
                 usleep(25000);
@@ -63,7 +73,7 @@ try {
         'enqueue' => FileOperationQueue::enqueue($argv[3], ($argv[4] ?? '') ?: null,
             ($argv[5] ?? '') ?: null, '', '', ($argv[6] ?? '') ?: null, ($argv[7] ?? '') ?: null),
         'overview' => FileOperationQueue::overview(),
-        'directory-publication' => probeDirectoryPublication($runtime, $fixture),
+        'directory-publication' => probeDirectoryPublication($fixture),
         'control' => FileOperationQueue::control($argv[3], $argv[4]),
         'retention' => FileOperationQueue::setRetention((int)$argv[3]),
         'schedule-retention' => FileOperationQueue::scheduleRetention(),

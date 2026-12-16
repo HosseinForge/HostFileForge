@@ -5,7 +5,7 @@
 | Initialization refused | Verify the private file and policy, POSIX permissions or Windows ACL, path separation and required PHP extensions. |
 | Cannot sign in | Check the effective username and PHP hash in both environments. Inspect the rate-limit status and HTTPS configuration. |
 | Resume is paused or interrupted | Review the recorded reason and whether the origin supports byte ranges and stable validators. Preserve the partial file and metadata until recovery is complete. |
-| Directory publication unavailable | Verify FFI and the no-overwrite primitive with Hosting Diagnostics in the same SAPI and volume that performs publication. |
+| Directory publication unavailable | Compare FFI and helper results in Hosting Diagnostics for the publishing SAPI and destination volume. [Directory operations](directory-operations.md) |
 | Upload stuck after the last chunk | Check Worker, destination permissions and SHA-256 verification. Inspect the job before manually moving private data. |
 | Archive fails | Check ZipArchive/libzip, ZIP limits, entry types and free space. ZIP64 extraction is unavailable. |
 | Cron is idle | Confirm the absolute PHP and app paths, private environment, runtime budget and scheduler interval. |

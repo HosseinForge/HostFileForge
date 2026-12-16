@@ -64,7 +64,7 @@ final class MediaRename
             return 'media_exists';
         }
         if ($directory) {
-            $ops->requireDirectoryPublication();
+            $ops->requireDirectoryPublication($target);
         }
         return null;
     }

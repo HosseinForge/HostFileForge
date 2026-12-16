@@ -357,7 +357,10 @@ class DurableOperations(unittest.TestCase):
         source = self.root / 'disabled-ffi-source'
         source.mkdir()
         (source / 'fixture.mkv').write_bytes(b'optional FFI fixture')
-        queued = self.queue('copy', source.name, 'disabled-ffi-target')
+        self.assertEqual(self.queue('copy', source.name, 'disabled-ffi-target', ffi='false', rejected=True),
+                         'fm_directory_noreplace')
+        self.assertEqual(self.call('overview')['jobs'], [])
+        queued = self.queue('copy', source.name, 'disabled-ffi-target', ffi='true')
         job = self.call('step', queued['id'], 4, ffi='false')
         self.assertEqual((job['state'], job['phase'], job['reason'], job['committed_bytes']),
                          ('recovery_required', 'prepare', 'fm_directory_noreplace', 0), job)
@@ -365,6 +368,59 @@ class DurableOperations(unittest.TestCase):
         self.assertFalse(stage.exists())
         self.assertFalse((self.root / 'disabled-ffi-target').exists())
         self.assertEqual((source / 'fixture.mkv').read_bytes(), b'optional FFI fixture')
+
+    def test_metadata_move_and_restart_after_publication(self):
+        source, target = self.root / 'before-move', self.root / 'after-move'
+        source.mkdir()
+        for index in range(32):
+            (source / f'fixture-{index}.mkv').write_bytes(b'directory metadata fixture')
+        paths = sorted(source.iterdir())
+        before = [(item.stat().st_dev, item.stat().st_ino) for item in [source, *paths]]
+        blocks_before = sum(getattr(item.stat(), 'st_blocks', 0) for item in paths)
+        queued = self.queue('move', source.name, target.name)
+        self.crash(queued['id'], 'after_publish', managed=True)
+        self.assertFalse(source.exists())
+        job = (self.call('run-batch', queued['id'], 4, ffi='false') if platform.system() == 'Linux'
+               else self.finish(queued['id']))
+        self.assertEqual(job['state'], 'completed', job)
+        self.assertEqual(self.offset(job), 0)
+        self.assertEqual(job.get('verified_bytes'), 0)
+        after = [(item.stat().st_dev, item.stat().st_ino) for item in [target, *sorted(target.iterdir())]]
+        self.assertEqual(before, after)
+        blocks_after = sum(getattr(item.stat(), 'st_blocks', 0) for item in target.iterdir())
+        self.assertEqual(blocks_before, blocks_after)
+        self.evidence('directory_move_after_publication_restart', entries=len(after),
+                      blocks_delta=blocks_after - blocks_before, bytes_copied=self.offset(job),
+                      inventory_ms=job.get('inventory_ms'), validation_ms=job.get('validation_ms'),
+                      publication_ms=job.get('publication_ms'), recovery=job['state'])
+
+    def test_directory_conflict_during_publication(self):
+        source, target = self.root / 'early-source', self.root / 'late-target'
+        source.mkdir()
+        leaf = source / 'fixture.mkv'
+        leaf.write_bytes(b'keep source')
+        queued = self.queue('move', source.name, target.name)
+        with subprocess.Popen(self.command('run-to-fault', queued['id'], 30, 'before_publish', 0, 'race'),
+                              env=self.h.env, cwd=transfer.ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as runner:
+            try:
+                deadline = time.monotonic() + 30
+                while not self.marker.exists() and runner.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.025)
+                self.assertTrue(self.marker.is_file())
+                target.mkdir()
+                existing = target.stat().st_ino
+                self.marker.with_suffix('.resume').touch()
+                out, err = runner.communicate(timeout=30)
+                self.assertEqual((runner.returncode, err), (0, b''))
+            finally:
+                if runner.poll() is None:
+                    runner.kill()
+        job = json.loads(out)['result']
+        self.assertEqual((job['state'], job['reason']), ('recovery_required', 'fm_exists'), job)
+        self.assertEqual(leaf.read_bytes(), b'keep source')
+        self.assertEqual(target.stat().st_ino, existing)
+        self.assertEqual(list(target.iterdir()), [])
+        self.assertEqual(self.offset(job), 0)
 
     def test_persistent_directory_copy_move_trash_restore(self):
         source = self.root / 'publication-tree'
@@ -379,9 +435,21 @@ class DurableOperations(unittest.TestCase):
         self.assertTrue(leaf.is_file())
 
         moved = self.root / 'moved-tree'
-        self.finish(self.queue('move', copy.name, moved.name)['id'])
+        original_nodes = [copy, copy / 'nested', copy / 'nested' / leaf.name]
+        original_identity = [(entry.stat().st_dev, entry.stat().st_ino) for entry in original_nodes]
+        original_blocks = getattr(original_nodes[-1].stat(), 'st_blocks', None)
+        move = self.finish(self.queue('move', copy.name, moved.name)['id'])
         self.assertFalse(copy.exists())
-        self.assertEqual(hashlib.sha256((moved / 'nested' / leaf.name).read_bytes()).hexdigest(), expected)
+        restored_leaf = moved / 'nested' / leaf.name
+        self.assertEqual(hashlib.sha256(restored_leaf.read_bytes()).hexdigest(), expected)
+        self.assertEqual([(entry.stat().st_dev, entry.stat().st_ino) for entry in [moved, moved / 'nested', restored_leaf]],
+                         original_identity)
+        self.assertEqual(getattr(restored_leaf.stat(), 'st_blocks', None), original_blocks)
+        self.assertEqual(self.offset(move), 0)
+        self.evidence('directory_metadata_move', entries=3, bytes_copied=self.offset(move),
+                      blocks_delta=0 if original_blocks is not None else None, inode_device_preserved=True,
+                      inventory_ms=move['inventory_ms'], validation_ms=move['validation_ms'],
+                      publication_ms=move['publication_ms'])
 
         trash = self.finish(self.queue('trash', moved.name)['id'])
         self.assertFalse(moved.exists())

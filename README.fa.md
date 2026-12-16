@@ -9,9 +9,9 @@
 
 Manage. Download. Upload. Transfer. Automate.
 
-آدرس پیشنهادی مخزن [HosseinForge/HostFileForge](https://github.com/HosseinForge/HostFileForge).
+مخزن GitHub در [HosseinForge/HostFileForge](https://github.com/HosseinForge/HostFileForge) است.
 
-HostFileForge پنل PHP خودمیزبان برای انتقال فایل، مدیریت ذخیره‌سازی و آرشیو رسانه است. روی هاست اشتراکی و سرور مستقل قابل نصب است. نسخهٔ پیشنهادی برای نخستین انتشار آزمایشی `v0.9.0-beta.1` است.
+HostFileForge پنل PHP خودمیزبان برای انتقال فایل، مدیریت ذخیره‌سازی و آرشیو رسانه است. روی هاست اشتراکی و سرور مستقل قابل نصب است. نسخهٔ توسعه `v0.9.0-beta.2` است.
 
 - **انتقال فایل** — ادامهٔ دانلود از نقاط ثبت‌شده و آپلود مرورگر در قطعه‌های قابل راستی‌آزمایی.
 - **عملیات فایل** — کپی، انتقال، سطل زباله و بازیابی با صف پایدار و Worker خط فرمان.
@@ -26,13 +26,13 @@ HostFileForge پنل PHP خودمیزبان برای انتقال فایل، م�
 
 ## نصب
 
-حداقل معماری PHP ۶۴ بیتی ۸.۱ است. ماتریس CI نسخه‌های ۸.۳، ۸.۴ و ۸.۵ را هدف می‌گیرد. آزمون محلی روی Windows با PHP ۸.۳ انجام شد. نتیجهٔ مستقل Linux با PHP ۸.۴.۲۴ مربوط به بستهٔ قبلی است. [جدول سازگاری و افزونه‌ها](docs/fa/installation.md)
+حداقل معماری PHP ۶۴ بیتی ۸.۱ است. ماتریس CI نسخه‌های ۸.۳، ۸.۴ و ۸.۵ را روی Windows و Ubuntu اجرا می‌کند. هر شش Job نسخهٔ مبنا موفق شدند. [نتایج جاری CI](https://github.com/HosseinForge/HostFileForge/actions/workflows/ci.yml) · [جدول سازگاری و افزونه‌ها](docs/fa/installation.md)
 
 ZIP نصب را در مسیر برنامه استخراج کنید. تنظیمات خصوصی را بیرون همهٔ ریشه‌های وب قرار دهید و با ابزار خط فرمان هش رمز مدیر را بسازید. پس از آزمایش سیاست HTTP، Worker را با همان تنظیمات Web و فرمان `php worker.php --scheduled --budget=45` در زمان‌بند اجرا کنید.
 
 [نصب](docs/fa/installation.md) · [تنظیمات](docs/fa/configuration.md) · [cPanel](docs/fa/cpanel.md) · [راهنمای کاربر](docs/fa/user-guide.md) · [معماری](docs/fa/architecture.md) · [امنیت](docs/fa/security.md) · [عیب‌یابی](docs/fa/troubleshooting.md)
 
-[برند سایت](docs/fa/branding.md) · [مهاجرت ENV](ENV_MIGRATION_GUIDE.md)
+[برند سایت](docs/fa/branding.md) · [مهاجرت ENV](ENV_MIGRATION_GUIDE.md) · [عملیات پوشه](docs/fa/directory-operations.md)
 
 ## محدودیت‌های بتا
 

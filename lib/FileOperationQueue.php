@@ -7,7 +7,8 @@ final class FileOperationQueue
     private const TERMINAL = ['completed', 'partially_completed', 'failed', 'cancelled'];
     private const PUBLIC_METRICS = ['total_bytes', 'committed_bytes', 'processed_bytes', 'verified_bytes', 'reprocessed_bytes',
         'checkpoint_count', 'current_file', 'current_offset', 'total_files', 'processed_files', 'fsync_ms',
-        'copy_ms', 'verify_ms', 'journal_ms', 'peak_memory_bytes', 'lock_ms', 'failure_count'];
+        'copy_ms', 'verify_ms', 'journal_ms', 'peak_memory_bytes', 'lock_ms', 'failure_count',
+        'inventory_ms', 'validation_ms', 'publication_ms'];
 
     public static function enqueue(string $kind, ?string $source, ?string $destination, string $guard = '',
         string $csrf = '', ?string $trashId = null, ?string $requestId = null, bool $expiredOnly = false,
@@ -37,13 +38,16 @@ final class FileOperationQueue
             return self::replay($existing, $fingerprint);
         }
         $approval = null;
+        $inventoryMs = null;
         if ($source !== null) {
             $entry = managerEntry($source);
             if ($guard !== '' && !hash_equals(managerGuard($source, FileManagerState::identity($entry), $csrf), $guard)) {
                 throw new JobError('fm_stale', 'مبدأ از زمان نمایش تغییر کرده است. صفحه را تازه‌سازی کنید.', 409);
             }
             if (($entry['mode'] & 0170000) === 0040000) {
+                $started = hrtime(true);
                 $approval = FileOperationPayload::snapshot(fullPathFromRelative($source), true);
+                $inventoryMs = round((hrtime(true) - $started) / 1e6, 3);
             }
         }
         $tree = LockManager::require('download-tree');
@@ -69,7 +73,6 @@ final class FileOperationQueue
             }
             self::checkReservations($headers, [$source, $destination], $trashId);
             Uploads::assertAvailable(...array_values(array_filter([$source, $destination], 'is_string')));
-            self::makeRoom($root, $headers, $trashId !== null);
             if ($source !== null && $destination !== null && FileManagerState::overlap($source, $destination)) {
                 throw new JobError('fm_overlap', 'مبدأ و مقصد روی یک شاخه تداخل دارند.', 409);
             }
@@ -94,13 +97,24 @@ final class FileOperationQueue
                 : FileOperationRunner::named($root . '/trash');
             $cross = $entry['dev'] !== $targetParent['dev'];
             $transfer = $kind === 'copy' || ($cross && $kind !== 'purge');
+            if ($cross && $directory) {
+                throw new JobError('fm_cross_volume', 'انتقال به فضای موقت خصوصی روی Volume مقصد نیاز دارد.', 422);
+            }
+            if ($directory && $kind !== 'purge') {
+                $publisher = new DirectoryPublication();
+                if ($destination === null) {
+                    $publisher->requireAt($root . '/trash');
+                } else {
+                    $publisher->requireTarget(fullPathFromRelative($destination));
+                }
+            }
             $stageBase = FileOperationStore::staging($root);
             $alternate = $transfer && FileOperationRunner::named($stageBase)['dev'] !== $targetParent['dev'];
             if ($alternate) {
                 $stageBase = FileOperationStore::staging($root, true, true);
             }
             $stageEntry = $stageBase === null ? null : FileOperationRunner::named($stageBase);
-            if (($cross && $directory) || ($transfer && ($stageEntry['dev'] ?? null) !== $targetParent['dev'])) {
+            if ($transfer && ($stageEntry['dev'] ?? null) !== $targetParent['dev']) {
                 throw new JobError('fm_cross_volume', 'انتقال به فضای موقت خصوصی روی Volume مقصد نیاز دارد.', 422);
             }
             if (!$directory && $kind !== 'purge' && !function_exists('link')) {
@@ -113,6 +127,7 @@ final class FileOperationQueue
             if ($kind === 'restore') {
                 $history = FileOperationStore::detail($root, $trashId)['history'];
             }
+            self::makeRoom($root, $headers, $trashId !== null);
             $now = time();
             $header = ['version' => 1, 'id' => $id, 'type' => $kind, 'source' => $source, 'destination' => $destination,
                 'trash_id' => $trashId, 'fingerprint' => $fingerprint, 'state' => 'queued', 'phase' => 'prepare',
@@ -130,6 +145,7 @@ final class FileOperationQueue
                 'alternate_stage' => $alternate, 'stage_base_identity' => $stageEntry === null ? null : FileManagerState::identity($stageEntry)];
             if ($approval !== null) {
                 $detail['snapshot'] = $approval;
+                $header['inventory_ms'] = $inventoryMs;
             }
             // Detail is inert until its header is durably published.
             FileOperationStore::saveDetail($root, $detail);

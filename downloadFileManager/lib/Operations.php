@@ -4,14 +4,14 @@ declare(strict_types=1);
 /** A bounded synchronous operation. The private journal is also the recovery reservation. */
 final class FileManagerOperations
 {
-    public const DIRECTORY_PUBLICATION_UNAVAILABLE = 'انتشار امن پوشه بدون بازنویسی در محیط اجرای این عملیات در دسترس نیست.';
+    public const DIRECTORY_PUBLICATION_UNAVAILABLE = DirectoryPublication::UNAVAILABLE;
 
     private const MAX_COPY_BYTES = 192 * 1048576;
     private const RESERVE_BYTES = 16 * 1048576;
     private const BLOCK = 262144;
     private int|float $deadline;
     private int|float $lockedAt = 0;
-    private ?Closure $noReplace = null;
+    private ?DirectoryPublication $directoryPublication = null;
     private int $batchMembers = 0;
     private int $batchBytes = 0;
 
@@ -55,9 +55,6 @@ final class FileManagerOperations
                 throw new JobError('fm_overlap', 'مقصد با مبدأ یا شاخهٔ زیرمجموعهٔ آن تداخل دارد.');
             }
             $directory = ($entry['mode'] & 0170000) === 0040000;
-            if ($directory && $destination !== null) {
-                $this->requireDirectoryPublication();
-            }
             if (!$directory && $destination !== null && !valid_media_name(basename($destination))) {
                 throw new JobError('fm_invalid_name', 'نام فایل مقصد معتبر نیست.', 400);
             }
@@ -69,6 +66,13 @@ final class FileManagerOperations
                 throw new JobError('fm_parent', 'پوشهٔ مقصد تغییر کرده است.', 409);
             }
             $this->preflightVolume($action, $destination, $entry, $private);
+            if ($directory) {
+                if ($destination === null) {
+                    $this->publisher()->requireAt($private);
+                } else {
+                    $this->requireDirectoryPublication($destination);
+                }
+            }
             [$plan, $bytes] = $this->inventory($source, $entry, $action === 'copy');
             if ($this->batch) {
                 if ($this->batchMembers + count($plan) > FileManagerState::MAX_ENTRIES
@@ -434,7 +438,7 @@ final class FileManagerOperations
             $this->assertWorkspace($record, dirname($to));
             $this->checkPublicationSource($from, $identity);
             $ok = FileManagerState::stat($to) === null && !is_link($to)
-                && ($identity[2] === 0040000 ? @rename($from, $to) : @link($from, $to));
+                && ($identity[2] === 0040000 ? $this->publishDirectory($from, $to) : @link($from, $to));
         } else {
             $parent = getParentRelativePath($record['destination']);
             $parents = $this->targetParent($record['destination'], true);
@@ -673,39 +677,23 @@ final class FileManagerOperations
         }
     }
 
-    public function requireDirectoryPublication(): void
+    public function requireDirectoryPublication(?string $relativeTarget = null): void
     {
-        if (PHP_OS_FAMILY === 'Windows' || $this->noReplace !== null) {
-            return;
+        if ($relativeTarget !== null) {
+            $this->publisher()->requireTarget(fullPathFromRelative($relativeTarget));
+        } else {
+            $this->publisher()->requireAt(fullPathFromRelative(''));
         }
-        if (PHP_OS_FAMILY === 'Linux' && class_exists(FFI::class)) {
-            try {
-                // PHP's portable rename can replace an existing empty directory on POSIX.
-                $native = FFI::cdef('int renameat2(int, const char *, int, const char *, unsigned int);');
-                $rename = [$native, 'renameat2'];
-                if (is_callable($rename)) {
-                    $this->noReplace = static fn(
-                        int $oldFd,
-                        string $source,
-                        int $newFd,
-                        string $target,
-                        int $flags
-                    ): int => $native->renameat2($oldFd, $source, $newFd, $target, $flags); // @phpstan-ignore method.notFound (FFI binds the C symbol declared by cdef.)
-                    return;
-                }
-            } catch (Throwable $failure) {
-                // This SAPI may restrict FFI, or the runtime may lack renameat2.
-            }
-        }
-        throw new JobError('fm_directory_noreplace', self::DIRECTORY_PUBLICATION_UNAVAILABLE, 422);
     }
 
     public function publishDirectory(string $source, string $target): bool
     {
-        if (PHP_OS_FAMILY === 'Windows') {
-            return @rename($source, $target);
-        }
-        return $this->noReplace !== null && ($this->noReplace)(-100, $source, -100, $target, 1) === 0;
+        return $this->publisher()->publish($source, $target);
+    }
+
+    private function publisher(): DirectoryPublication
+    {
+        return $this->directoryPublication ??= new DirectoryPublication();
     }
 
     private function workspace(array $record, string $private): string

@@ -20,6 +20,8 @@ final class EnvironmentConfig
         'SITE_URL' => 'site_url',
         'SITE_LOGO_URL' => 'site_logo_url',
         'SITE_FAVICON_URL' => 'site_favicon_url',
+        'DIRECTORY_HELPER' => 'directory_helper',
+        'DIRECTORY_HELPER_SHA256' => 'directory_helper_sha256',
     ];
 
     public static function process(string $key): string|false

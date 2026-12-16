@@ -9,9 +9,9 @@
 
 Manage. Download. Upload. Transfer. Automate.
 
-Proposed GitHub repository [HosseinForge/HostFileForge](https://github.com/HosseinForge/HostFileForge).
+GitHub repository [HosseinForge/HostFileForge](https://github.com/HosseinForge/HostFileForge).
 
-HostFileForge is a self-hosted PHP panel for file transfer, storage management and media archives. It runs on shared hosting and on a dedicated server. The first public beta candidate is `v0.9.0-beta.1`.
+HostFileForge is a self-hosted PHP panel for file transfer, storage management and media archives. It runs on shared hosting and on a dedicated server. The development version is `v0.9.0-beta.2`.
 
 - **Transfers** — Resume remote downloads from durable checkpoints and send browser uploads in independently verified chunks.
 - **File operations** — Queue copy, move, Trash and restore work. The CLI Worker can resume after the browser closes.
@@ -26,13 +26,13 @@ HostFileForge is a self-hosted PHP panel for file transfer, storage management a
 
 ## Install
 
-The architectural minimum is 64-bit PHP 8.1. The beta CI matrix targets PHP 8.3, 8.4 and 8.5. Local validation used PHP 8.3 on Windows. The independent Linux result with PHP 8.4.24 applies to the preceding release. See the [installation compatibility table](docs/en/installation.md) for requirements and optional extensions.
+The architectural minimum is 64-bit PHP 8.1. Windows and Ubuntu CI test PHP 8.3, 8.4 and 8.5. The beta.1 baseline passed all six jobs. See the [current CI history](https://github.com/HosseinForge/HostFileForge/actions/workflows/ci.yml) and [installation compatibility table](docs/en/installation.md).
 
 Extract the installation ZIP into the application directory, create private configuration outside every document root and set the administrator password using the CLI setup tool. Configure the web server before exposing the panel. Run `php worker.php --scheduled --budget=45` from the account scheduler with the same configuration as Web.
 
 [Installation](docs/en/installation.md) · [Configuration](docs/en/configuration.md) · [cPanel](docs/en/cpanel.md) · [User guide](docs/en/user-guide.md) · [Architecture](docs/en/architecture.md) · [Security](docs/en/security.md) · [Troubleshooting](docs/en/troubleshooting.md)
 
-[Site branding](docs/en/branding.md) · [ENV migration](ENV_MIGRATION_GUIDE.md)
+[Site branding](docs/en/branding.md) · [ENV migration](ENV_MIGRATION_GUIDE.md) · [Directory operations](docs/en/directory-operations.md)
 
 ## Beta limits
 

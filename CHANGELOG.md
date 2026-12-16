@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0-beta.2 — development
+
+- Probe directory publication on the destination and preserve the existing durable recovery protocol.
+- Support an optional administrator-installed Linux helper without making FFI or a native executable mandatory for the base installation.
+- Report effective directory capabilities by SAPI and destination, and retain version-1 state.
+
 ## 0.9.0-beta.1 — candidate
 
 - Rebranded FilmBazPro as HostFileForge. Added optional site identity and new ENV aliases while preserving the original session, storage and transfer identifiers.

@@ -348,7 +348,7 @@ final class MediaArchive
     private static function extract(array &$task, array &$job, string $payload, float $deadline, Closure $checkpoint): bool
     {
         $ops = new FileManagerOperations(new ProgressManager());
-        $ops->requireDirectoryPublication();
+        $ops->requireDirectoryPublication($task['target']);
         $source = $task['source'];
         MediaFiles::confirm($source, $task['source_identity']);
         self::directory($payload);
@@ -546,7 +546,7 @@ final class MediaArchive
                 }
                 $ops = new FileManagerOperations(new ProgressManager());
                 if ($directory) {
-                    $ops->requireDirectoryPublication();
+                    $ops->requireDirectoryPublication($relative);
                     self::confirmExtracted($task, $payload);
                 }
                 $published = $directory ? $ops->publishDirectory($payload, $target) : @link($payload, $target);

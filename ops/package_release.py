@@ -25,6 +25,7 @@ RUNTIME = (
     "downloadFileManager/lib/functions.php", "downloadFileManager/lib/list.php",
     "downloadFileManager/lib/Operations.php", "downloadFileManager/lib/Browse.php", "downloadFileManager/lib/Batch.php", "lib/FileManagerState.php", "FILE_MANAGER_GUIDE_FA.md",
     "lib/FileOperationStore.php", "lib/FileOperationQueue.php", "lib/FileOperationRunner.php", "lib/FileOperationPayload.php",
+    "lib/DirectoryPublication.php", "lib/DirectoryNativeProcess.php",
     "lib/UploadStore.php", "lib/UploadTransfer.php", "lib/Uploads.php", "downloadFileManager/uploads.php",
     "downloadFileManager/uploadAction.php", "downloadFileManager/assets/css/uploads.css",
     "downloadFileManager/assets/js/uploads.js", "downloadFileManager/assets/js/upload-hash.js",
@@ -47,13 +48,14 @@ PUBLIC = (
     "CODE_OF_CONDUCT.md", "CHANGELOG.md", "ROADMAP.md", "assets/brand/mit.svg",
     ".github/workflows/ci.yml", ".github/dependabot.yml", ".github/ISSUE_TEMPLATE/bug_report.yml",
     ".github/ISSUE_TEMPLATE/feature_request.yml", ".github/PULL_REQUEST_TEMPLATE.md",
-    "ops/package_release.py",
+    "ops/package_release.py", "ops/directory-noreplace.c",
 )
-GUIDES = ("architecture", "security", "cpanel", "user-guide", "troubleshooting", "branding")
+GUIDES = ("architecture", "security", "cpanel", "user-guide", "troubleshooting", "branding", "directory-operations")
 PUBLIC_TESTS = (
     "transfer.py", "browser.py", "file_manager.py", "file_manager_driver.php", "file_operations_persistent.py",
     "file_operations_driver.php", "media_library.py", "uploads.py", "hash_vectors.js", "drive.php", "fault-drive.php",
     "crash-drive.php", "initialization.py", "optimizer_web.py", "mission07.py", "mission07_browser.cjs", "branding.py",
+    "directory_helper_acceptance.php", "directory_helper_container.sh",
 )
 SCREENSHOTS = ("login-en", "login-fa", "downloader-en", "downloader-fa", "file-manager",
                "uploads", "operations", "trash", "media-library", "optimizer", "mobile", "branding-en", "branding-fa")

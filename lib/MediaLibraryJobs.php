@@ -37,7 +37,7 @@ final class MediaLibraryJobs
                 $source = request_string($fields, 'source');
                 $target = request_string($fields, 'target');
                 $parent = MediaArchive::target($target, true);
-                (new FileManagerOperations(new ProgressManager()))->requireDirectoryPublication();
+                (new FileManagerOperations(new ProgressManager()))->requireDirectoryPublication($target);
                 $archive = MediaArchive::inspect($source);
                 $task = ['source' => $source, 'source_identity' => $archive['identity'], 'target' => $target, 'parent' => $parent];
                 $paths = [$source, $target];

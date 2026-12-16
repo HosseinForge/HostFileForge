@@ -156,6 +156,9 @@ final class HostingDiagnostics
         }
 
         $roots = ['state' => FILMBAZ['state_dir'], 'download' => FILMBAZ['download_dir'], 'legacy' => FILMBAZ['legacy_meta_dir']];
+        $directoryPublisher = new DirectoryPublication();
+        $directoryCapability = ['runtime' => $directoryPublisher->runtime(), 'volumes' => [],
+            'other_context' => 'NOT TESTED'];
         foreach ($roots as $role => $path) {
             $scope = match ($role) { 'state' => t('وضعیت'), 'legacy' => t('متادیتای قدیمی'), default => t('دانلود') };
             $initialized = null;
@@ -189,6 +192,16 @@ final class HostingDiagnostics
                 $add('legacy_policy_file', t('سیاست پوشه متادیتای قدیمی'), $legacyPolicy ? 'PASS' : 'WARNING',
                     $legacyPolicy ? t('سیاست محلی منع دسترسی موجود است.') : t('سیاست محلی منع دسترسی تأیید نشد.'));
             } elseif ($active && $usable && $initialized !== null) {
+                $capability = $directoryPublisher->probe($root);
+                $directoryCapability['volumes'][$role] = $capability;
+                $add($role . '_directory_publication', t('انتشار پوشه بدون جایگزینی') . ' / ' . $scope,
+                    $capability['atomic_directory_publication'] ? 'SUPPORTED' : 'UNSUPPORTED',
+                    $capability['atomic_directory_publication']
+                        ? t('مقصد موجود حفظ شد و انتقال به نام تازه موفق بود.') . ' [' . $capability['backend'] . ']'
+                        : t('انتشار اتمیک بدون بازنویسی در این Volume و SAPI تأیید نشد.') . ' [' . $capability['reason'] . ']');
+                $add($role . '_directory_sync', t('همگام‌سازی پوشه') . ' / ' . $scope,
+                    $capability['directory_fsync'] === null ? 'NOT TESTED' : ($capability['directory_fsync'] ? 'PASS' : 'UNSUPPORTED'),
+                    t('نتیجهٔ fsync پوشه برای SAPI و فایل‌سیستم فعلی ثبت شد.'));
                 foreach ($this->probeFilesystem($root, $timedIo, $role === 'state') as $probe) {
                     $add($role . '_' . $probe['id'], $probe['label'] . ' / ' . $scope, $probe['status'], $probe['detail']);
                 }
@@ -238,6 +251,7 @@ final class HostingDiagnostics
         unset($scheduler['samples']);
         return [
             'generated_at' => gmdate(DATE_ATOM), 'active_probe' => $active, 'timed_io' => $timedIo, 'checks' => $rows,
+            'directory_capability' => $directoryCapability,
             'acceptance_budget' => ['network_bytes' => 0, 'timed_io_bytes_per_root' => $timedIo ? 1048576 : 0,
                 'zip_member_bytes' => 32, 'io_chunks_per_root' => $timedIo ? 4 : 0,
                 'wall_clock' => 'bounded work; filesystem calls are subject to the PHP and hosting limits'],
@@ -284,8 +298,6 @@ final class HostingDiagnostics
         $to = $scope . '/replacement.part';
         $linked = $scope . '/linked.part';
         $timingPath = $scope . '/timed.part';
-        $directoryFrom = $scope . '/dir-from';
-        $directoryTo = $scope . '/dir-to';
         $probeZip = $scope . '/probe.zip.part';
         $payload = "HostFileForge probe\n";
         $stream = $secondary = false;
@@ -333,10 +345,6 @@ final class HostingDiagnostics
                 $add('finalization', t('قابلیت انتشار اتمیک'), $noOverwrite ? 'PASS' : 'WARNING',
                     $noOverwrite ? t('آزمون Hard Link محلی موفق بود.') : t('مسیر Hard Link تأیید نشد.'));
             }
-            $directories = $this->probeDirectories($directoryFrom, $directoryTo);
-            $add('directory_publication', t('انتشار پوشه بدون جایگزینی'), $directories,
-                $directories === 'SUPPORTED' ? t('مقصد موجود حفظ شد و انتقال به نام تازه موفق بود.')
-                    : t('انتشار اتمیک بدون بازنویسی در این Volume و SAPI تأیید نشد.'));
             if ($private) {
                 $zip = $this->probeZip($probeZip, $payload);
                 $add('zip_round_trip', t('آزمون کوچک libzip'), $zip,
@@ -358,42 +366,11 @@ final class HostingDiagnostics
                 foreach ([$from, $to, $linked, $timingPath, $probeZip] as $entry) {
                     if (is_link($entry) || is_file($entry)) @unlink($entry);
                 }
-                foreach ([$directoryFrom, $directoryTo] as $entry) {
-                    if (!is_link($entry) && is_dir($entry)) @rmdir($entry);
-                }
                 $clean = @rmdir($scope);
             }
             if (!$clean) $add('cleanup', t('پاک‌سازی محل آزمون'), 'WARNING', t('پاک‌سازی پوشه منحصربه‌فرد آزمون تأیید نشد.'));
         }
         return $rows;
-    }
-
-    private function probeDirectories(string $source, string $destination): string
-    {
-        require_once dirname(__DIR__) . '/downloadFileManager/lib/Operations.php';
-        $ops = new FileManagerOperations(new ProgressManager());
-        try {
-            $ops->requireDirectoryPublication();
-        } catch (JobError $failure) {
-            return 'UNSUPPORTED';
-        }
-        if (!@mkdir($source, 0700) || !@mkdir($destination, 0700)) {
-            return 'UNKNOWN';
-        }
-        $current = FileManagerState::stat($destination);
-        $moved = FileManagerState::stat($source);
-        if ($current === null || $moved === null) {
-            return 'UNKNOWN';
-        }
-        if ($ops->publishDirectory($source, $destination)
-            || !FileManagerState::matches(FileManagerState::stat($destination), FileManagerState::identity($current))) {
-            return 'UNSUPPORTED';
-        }
-        if (!@rmdir($destination) || !$ops->publishDirectory($source, $destination)) {
-            return 'UNKNOWN';
-        }
-        return FileManagerState::matches(FileManagerState::stat($destination), FileManagerState::identity($moved))
-            ? 'SUPPORTED' : 'UNKNOWN';
     }
 
     private function probeZip(string $path, string $payload): string

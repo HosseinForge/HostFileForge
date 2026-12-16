@@ -3,9 +3,10 @@
 | Scope | PHP compatibility |
 |---|---|
 | Architectural floor | PHP 8.1. Use 64-bit PHP with cURL for remote transfers. |
-| Beta validation targets | PHP 8.3, 8.4 and 8.5 in the prepared CI matrix. |
-| Runtime evidence | PHP 8.3 on Windows for this release. Independent PHP 8.4.24/Linux directory publication evidence is from the preceding release. |
-| Optional features | Fileinfo for media inspection, ZipArchive/libzip for ZIP and FFI for Linux no-overwrite public directory publication. Check each publishing SAPI. |
+| Beta validation targets | PHP 8.3, 8.4 and 8.5 on Windows and Ubuntu. |
+| Optional features | Fileinfo for media, ZipArchive/libzip for ZIP, and FFI or the verified helper for Linux directory publication. Check each SAPI and destination volume. |
+
+See [directory operations](directory-operations.md) for optional helper setup and recovery.
 
 1. Deploy `HostFileForge_Release.zip` into the application directory on a staging host. Compare its SHA-256 with the provided manifest and keep a copy of the previous release.
 2. Select 64-bit PHP 8.1 or later for Web and Cron. Enable sessions, cURL for downloads, Fileinfo for media and ZipArchive/libzip when needed. Confirm that the account can create and sync files in the configured directories.

@@ -787,6 +787,8 @@ return [
     'آزمون Hard Link محلی موفق بود.' => 'The local hard link probe passed.',
     'مسیر Hard Link تأیید نشد.' => 'Hard link publication could not be verified.',
     'انتشار پوشه بدون جایگزینی' => 'Folder publication without overwrite',
+    'همگام‌سازی پوشه' => 'Directory synchronization',
+    'نتیجهٔ fsync پوشه برای SAPI و فایل‌سیستم فعلی ثبت شد.' => 'Directory fsync result for this SAPI and filesystem.',
     'مقصد موجود حفظ شد و انتقال به نام تازه موفق بود.' => 'The existing destination was kept and a move to a new name succeeded.',
     'انتشار اتمیک بدون بازنویسی در این Volume و SAPI تأیید نشد.' => 'Atomic publication without overwrite could not be verified for this volume and SAPI.',
     'آزمون کوچک libzip' => 'Small libzip check',

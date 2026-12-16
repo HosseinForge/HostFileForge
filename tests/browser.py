@@ -285,6 +285,11 @@ class BrowserTest(unittest.TestCase):
         for key in ("state_directory_publication", "download_directory_publication", "state_zip_round_trip"):
             self.assertIn(checked[key], ("SUPPORTED", "UNSUPPORTED", "UNKNOWN"))
         self.assertEqual(report["acceptance_budget"]["network_bytes"], 0)
+        directory = report["directory_capability"]
+        self.assertEqual(directory["runtime"]["context"], "web")
+        self.assertEqual(directory["other_context"], "NOT TESTED")
+        self.assertFalse(directory["runtime"]["incremental_directory_publication"])
+        self.assertIn("atomic_directory_publication", directory["volumes"]["download"])
         if os.name == 'nt':
             self.assertEqual(checked["download_directory_publication"], "SUPPORTED")
         for value in (str(self.h.path), self.h.path.as_posix(), self.password, csrf, *(c.value for c in jar)):
@@ -309,7 +314,9 @@ class BrowserTest(unittest.TestCase):
             [transfer.PHP, str(transfer.ROOT / "hosting-diagnostics.php"), "--format=json"],
             cwd=transfer.ROOT, env=self.h.env, capture_output=True, timeout=30, check=True,
         )
-        cli_checked = {row["id"]: row["status"] for row in json.loads(cli.stdout)["checks"]}
+        cli_report = json.loads(cli.stdout)
+        self.assertEqual(cli_report["directory_capability"]["runtime"]["context"], "cli")
+        cli_checked = {row["id"]: row["status"] for row in cli_report["checks"]}
         self.assertEqual(cli_checked["cli"], "PASS")
         self.assertEqual(cli_checked["https"], "NOT TESTED")
 

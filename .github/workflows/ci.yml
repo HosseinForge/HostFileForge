@@ -49,10 +49,23 @@ jobs:
           node tests/hash_vectors.js
       - name: Loopback transfer and directory operations
         run: |
-          python tests/browser.py BrowserTest.test_fresh_storage_installation
-          python tests/file_operations_persistent.py DurableOperations.test_persistent_directory_copy_move_trash_restore
+          python tests/browser.py BrowserTest.test_fresh_storage_installation BrowserTest.test_directory_publication_web_worker_and_error_message BrowserTest.test_hosting_diagnostics_exports_and_probes
+          python tests/file_operations_persistent.py DurableOperations.test_persistent_directory_copy_move_trash_restore DurableOperations.test_metadata_move_and_restart_after_publication DurableOperations.test_directory_conflict_during_publication
       - name: FFI directory publication
         run: python tests/file_operations_persistent.py DurableOperations.test_directory_publication_without_replacement DurableOperations.test_linux_disabled_ffi_stops_directory_copy_before_transfer
+      - name: Linux helper with FFI unavailable
+        if: runner.os == 'Linux'
+        run: bash tests/directory_helper_container.sh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 6a7e164dbed2c51d4ef2ee71cbfc6dad83a662ce
+          path: .ci-baseline
+          persist-credentials: false
+      - name: Shared writers and existing state
+        run: |
+          python tests/file_operations_persistent.py DurableOperations.test_downloader_reservations_aliases_and_destination_conflict DurableOperations.test_source_disappearing_and_mutated_directory
+          python tests/uploads.py --baseline-root .ci-baseline UploadTests.test_shared_reservations_and_destination_race UploadTests.test_upgrade_preserves_prior_operations_and_partial
+          python tests/media_library.py --baseline-root .ci-baseline MediaLibraryTest.test_batch_rename_and_undo MediaLibraryTest.test_extract_recovers_after_directory_publication MediaLibraryTest.test_upgrade_preserves_prior_upload_and_jobs
       - name: ZIP runtime
         run: |
           python tests/media_library.py MediaLibraryTest.test_archive_total_integer_boundaries MediaLibraryTest.test_archive_limits_are_configured_and_checked MediaLibraryTest.test_zip_roundtrip_and_limits
