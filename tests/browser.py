@@ -49,25 +49,39 @@ class BrowserTest(unittest.TestCase):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}/"
-        self.app = subprocess.Popen(
-            # Tests rewrite the private PHP fixture during a server run, sometimes within one timestamp tick.
-            [transfer.PHP, "-d", "opcache.enable=0", "-d", "session.save_path=" + str(self.sessions),
-             "-d", "memory_limit=" + getattr(self, "php_memory_limit", "128M"), "-S", f"127.0.0.1:{port}",
-             "-t", str(transfer.ROOT)],
-            cwd=transfer.ROOT, env=self.h.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        startup_log = self.h.path / "php-server.stderr"
+        with startup_log.open("wb") as errors:
+            self.app = subprocess.Popen(
+                # Tests rewrite the private PHP fixture during a server run, sometimes within one timestamp tick.
+                [transfer.PHP, "-d", "opcache.enable=0", "-d", "session.save_path=" + str(self.sessions),
+                 "-d", "memory_limit=" + getattr(self, "php_memory_limit", "128M"), "-S", f"127.0.0.1:{port}",
+                 "-t", str(transfer.ROOT)],
+                cwd=transfer.ROOT, env=self.h.env, stdout=subprocess.DEVNULL, stderr=errors,
+            )
         self.addCleanup(self.stop, self.app)
+        loopback = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        last_error = None
 
         def ready():
+            nonlocal last_error
+            if self.app.poll() is not None:
+                raise AssertionError(f"PHP test server exited with {self.app.returncode}: "
+                                     + startup_log.read_bytes()[-2000:].decode(errors="replace"))
             try:
                 if getattr(self, 'socket_ready_only', False):
                     with socket.create_connection(('127.0.0.1', port), timeout=1):
                         return True
-                return urllib.request.urlopen(self.url + "login.php", timeout=1).status == 200
-            except OSError:
+                with loopback.open(self.url + "login.php", timeout=1) as response:
+                    return response.status == 200
+            except OSError as error:
+                last_error = error
                 return False
 
-        wait_for(ready, seconds=120)
+        try:
+            wait_for(ready, seconds=120)
+        except AssertionError as error:
+            raise AssertionError(f"{error}\nLoopback readiness error: {last_error}\n"
+                                 + startup_log.read_bytes()[-2000:].decode(errors="replace")) from error
 
     @staticmethod
     def stop(process):
@@ -81,7 +95,7 @@ class BrowserTest(unittest.TestCase):
 
     def signed_in(self):
         jar = http.cookiejar.CookieJar()
-        session = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        session = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(jar))
         with self.request(session, "login.php") as response:
             login_token = re.search(rb'name="csrf" value="([a-f0-9]+)"', response.read())[1].decode()
         with self.request(session, "login.php", {

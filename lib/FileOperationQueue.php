@@ -9,7 +9,8 @@ final class FileOperationQueue
         'checkpoint_count', 'current_file', 'current_offset', 'total_files', 'processed_files', 'fsync_ms',
         'copy_ms', 'verify_ms', 'journal_ms', 'peak_memory_bytes', 'lock_ms', 'failure_count',
         'inventory_ms', 'validation_ms', 'publication_ms', 'metadata_bytes', 'processed_entries', 'remaining_entries',
-        'merged_directories', 'replaced_files', 'skipped_files', 'renamed_conflicts', 'type_conflicts'];
+        'merged_directories', 'replaced_files', 'skipped_files', 'renamed_conflicts', 'type_conflicts',
+        'inventory_entries', 'validation_entries', 'total_entries'];
 
     public static function enqueue(string $kind, ?string $source, ?string $destination, string $guard = '',
         string $csrf = '', ?string $trashId = null, ?string $requestId = null, bool $expiredOnly = false,
@@ -45,12 +46,15 @@ final class FileOperationQueue
         }
         $approval = null;
         $inventoryMs = null;
+        $moveRoot = null;
         if ($source !== null) {
             $entry = managerEntry($source);
             if ($guard !== '' && !hash_equals(managerGuard($source, FileManagerState::identity($entry), $csrf), $guard)) {
                 throw new JobError('fm_stale', 'مبدأ از زمان نمایش تغییر کرده است. صفحه را تازه‌سازی کنید.', 409);
             }
-            if (($entry['mode'] & 0170000) === 0040000 || $conflictPolicy !== 'abort') {
+            if (($entry['mode'] & 0170000) === 0040000 && $kind === 'move' && $conflictPolicy === 'abort') {
+                $moveRoot = [FileManagerState::identity($entry), $entry['ctime']];
+            } elseif (($entry['mode'] & 0170000) === 0040000 || $conflictPolicy !== 'abort') {
                 $started = hrtime(true);
                 $approval = FileOperationPayload::snapshot(fullPathFromRelative($source), true);
                 $inventoryMs = round((hrtime(true) - $started) / 1e6, 3);
@@ -87,6 +91,9 @@ final class FileOperationQueue
                 throw new JobError('fm_trash_identity', 'هویت عضو سطل زباله قابل تأیید نیست.', 409);
             }
             $identity = FileManagerState::identity($entry);
+            if ($moveRoot !== null && $moveRoot !== [$identity, $entry['ctime']]) {
+                throw new JobError('fm_stale', 'پوشه در زمان تأیید عملیات تغییر کرد.', 409);
+            }
             if ($expectedSnapshot !== null && MediaFiles::snapshot($entry) !== $expectedSnapshot) {
                 throw MediaFiles::changed();
             }
@@ -173,6 +180,12 @@ final class FileOperationQueue
                 $detail['snapshot'] = $approval;
                 $header['inventory_ms'] = $inventoryMs;
             }
+            if ($moveRoot !== null && $source !== null) {
+                $header['phase'] = 'scan_move';
+                $detail['stream_move'] = true;
+                $detail['source_parent'] = FileManagerState::identity(managerEntry(getParentRelativePath($source)));
+                $detail['target_parent'] = FileManagerState::identity($targetParent);
+            }
             if ($merge !== null) {
                 $header['phase'] = 'merge';
                 $header['conflict_policy'] = $conflictPolicy;
@@ -205,8 +218,14 @@ final class FileOperationQueue
             (new FileManagerOperations(new ProgressManager()))->checkJobs($kind, $source, $destination);
             $snapshot = FileOperationPayload::snapshot(fullPathFromRelative($source), true);
             $plan = DirectoryMergePlan::build($source, $destination, $kind, $policy, $snapshot);
-            return ['summary' => $plan['summary'], 'preview_token' =>
+            return ['preview_state' => 'ready', 'summary' => $plan['summary'], 'preview_token' =>
                 DirectoryMergePlan::token($kind, $source, $destination, $policy, $snapshot, $plan, $csrf)];
+        } catch (JobError $failure) {
+            if ($failure->reason !== 'fo_inventory_limit') {
+                throw $failure;
+            }
+            return ['preview_state' => 'incomplete', 'reason' => $failure->reason,
+                'message' => t('پیش‌نمایش در محدودهٔ فعلی کامل نشد. هیچ مجوز جایگزینی صادر نشد.')];
         } finally {
             LockManager::release($tree);
         }
@@ -452,7 +471,7 @@ final class FileOperationQueue
                 if ($h === null || !in_array($h['state'], ['queued', 'running', 'retry_wait'], true)) {
                     throw new JobError('fm_operation_transition', 'این فرمان در وضعیت فعلی مجاز نیست.', 409);
                 }
-                if ($command === 'cancel' && !in_array($h['phase'], ['prepare', 'inventory', 'transfer', 'ready', 'merge'], true)) {
+                if ($command === 'cancel' && !in_array($h['phase'], ['prepare', 'inventory', 'scan_move', 'transfer', 'ready', 'merge'], true)) {
                     throw new JobError('fm_cancel_committed', 'انتشار یا حذف آغاز شده است. وضعیت را با بازیابی همان عملیات بررسی کنید.', 409);
                 }
                 $accepted = FileOperationStore::commandRequest($root, $id, $command);
@@ -487,7 +506,7 @@ final class FileOperationQueue
                 }
                 $h['cancel_requested'] = true;
             } elseif ($command === 'cancel' && !self::terminal($h)) {
-                if (!in_array($h['phase'], ['prepare', 'inventory', 'transfer', 'ready', 'merge'], true)
+                if (!in_array($h['phase'], ['prepare', 'inventory', 'scan_move', 'transfer', 'ready', 'merge'], true)
                     && !($h['cancel_requested'] ?? false)) {
                     if ($h['phase'] !== 'publishing') {
                         throw new JobError('fm_cancel_committed', 'انتشار یا حذف آغاز شده است. وضعیت واقعی را از مسیر بازیابی تکمیل کنید.', 409);
@@ -496,7 +515,7 @@ final class FileOperationQueue
                     FileOperationRunner::cancelUnpublished($root, $h);
                 }
                 $h['cancel_requested'] = true;
-                if (in_array($h['phase'], ['prepare', 'inventory'], true)) {
+                if (in_array($h['phase'], ['prepare', 'inventory', 'scan_move'], true)) {
                     $h['phase'] = 'done';
                     $h['finished'] = time();
                     $state = 'cancelled';

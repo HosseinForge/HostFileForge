@@ -115,6 +115,14 @@ final class FileOperationRunner
                 return;
             }
             switch ($this->job['phase']) {
+                case 'scan_move':
+                    if (!isset($this->detail['move_inventory'])) {
+                        $this->prepareDirectoryPublisher();
+                    }
+                    if (!$this->scanMove(false)) {
+                        return;
+                    }
+                    break;
                 case 'merge':
                     if ($merge === null || !$merge->step()) {
                         return;
@@ -135,7 +143,9 @@ final class FileOperationRunner
                     break;
                 case 'ready':
                 case 'publishing':
-                    $this->publish();
+                    if (!$this->publish()) {
+                        return;
+                    }
                     break;
                 case 'published':
                 case 'removing_source':
@@ -250,7 +260,55 @@ final class FileOperationRunner
         }
     }
 
-    private function publish(): void
+    private function scanMove(bool $validation): bool
+    {
+        if (($this->detail['stream_move'] ?? false) !== true || $this->job['type'] !== 'move'
+            || !$this->job['directory'] || $this->detail['copy_payload']) {
+            throw FileOperationStore::error();
+        }
+        $key = $validation ? 'move_validation' : 'move_inventory';
+        $started = hrtime(true);
+        $scan = $this->detail[$key] ?? DirectoryMoveInventory::begin(
+            $this->source, $this->detail['initial_identity'], $this->detail['initial_ctime']);
+        $this->assertStreamRoot();
+        $complete = DirectoryMoveInventory::step($scan, $this->source, $this->detail['target_device'], $this->deadline);
+        $this->timing($validation ? 'validation_ms' : 'inventory_ms', $started);
+        $this->job[$validation ? 'validation_entries' : 'inventory_entries'] = $scan['entries'];
+        if ($validation && $complete) {
+            if ($scan['digest'] !== ($this->detail['move_inventory']['digest'] ?? null)
+                || $scan['entries'] !== $this->detail['move_inventory']['entries']) {
+                throw self::conflict('fm_source_changed', 'اعضای مبدأ هنگام عملیات تغییر کردند.');
+            }
+            // A completed validation only authorizes publication in this invocation.
+            unset($this->detail[$key]);
+        } else {
+            $this->detail[$key] = $scan;
+        }
+        $this->point('before_move_scan_checkpoint');
+        $this->saveDetail();
+        if (!$validation && $complete) {
+            $this->job['total_entries'] = $scan['entries'];
+            $this->job['total_files'] = $scan['files'];
+            $this->job['total_bytes'] = $scan['bytes'];
+            $this->phase('ready');
+        } else {
+            $this->save();
+        }
+        $this->point('after_move_scan_checkpoint');
+        return $complete;
+    }
+
+    private function assertStreamRoot(): void
+    {
+        $root = $this->namedSource();
+        if ($root === null || FileManagerState::identity($root) !== $this->detail['initial_identity']
+            || $root['ctime'] !== $this->detail['initial_ctime']
+            || !FileManagerState::matches(managerEntry(getParentRelativePath($this->job['source'])), $this->detail['source_parent'])) {
+            throw self::conflict('fm_source_changed', 'اعضای مبدأ هنگام عملیات تغییر کردند.');
+        }
+    }
+
+    private function publish(): bool
     {
         $planned = $this->detail['publication_identity'] ?? null;
         $payload = $this->detail['copy_payload'] ? $this->stage : $this->source;
@@ -261,12 +319,19 @@ final class FileOperationRunner
         $observed = FileManagerState::stat($target);
         $alreadyPublished = $this->job['phase'] === 'publishing' && $planned !== null
             && FileManagerState::matches($observed, $planned);
+        $streamed = $this->detail['stream_move'] ?? false;
         $directoryPublisher = null;
         if (!$alreadyPublished) {
+            $started = hrtime(true);
+            if ($streamed) {
+                if (!$this->scanMove(true)) {
+                    return false;
+                }
+            } else {
+                FileOperationPayload::assertSource($this->detail['snapshot'], $this->source);
+            }
             $this->prepareDirectoryPublisher();
             $directoryPublisher = $this->directoryPublisher;
-            $started = hrtime(true);
-            FileOperationPayload::assertSource($this->detail['snapshot'], $this->source);
             if ($this->detail['copy_payload']) {
                 FileOperationPayload::assertStage($this->detail, $this->stage);
             }
@@ -274,20 +339,26 @@ final class FileOperationRunner
             if ($entry === null || ($planned !== null && !FileManagerState::matches($entry, $planned))) {
                 throw self::conflict('fm_payload_changed', 'هویت دادهٔ آمادهٔ انتشار تغییر کرده است.');
             }
-            $this->timing('validation_ms', $started);
+            if (!$streamed) {
+                $this->timing('validation_ms', $started);
+            }
             if ($this->job['phase'] === 'ready') {
                 $planned = FileManagerState::identity($entry);
                 $this->detail['publication_identity'] = $planned;
                 $this->saveDetail();
                 if ($this->applyControl('publishing')) {
-                    return;
+                    return false;
                 }
             }
         }
         if ($planned === null) {
             throw FileOperationStore::error();
         }
-        $this->tree(function () use ($planned, $payload, $target, $directoryPublisher): void {
+        $this->tree(function () use ($planned, $payload, $target, $directoryPublisher, $streamed): void {
+            if ($streamed && !FileOperationStore::exists($target) && !FileManagerState::matches(
+                self::targetParent($this->job['destination'], true, false), $this->detail['target_parent'])) {
+                throw self::conflict('fm_target_volume', 'هویت والد مقصد تغییر کرده است.');
+            }
             $parent = $this->job['destination'] !== null
                 ? self::targetParent($this->job['destination'], $this->job['directory'], true, true)
                 : self::named(dirname($target));
@@ -298,11 +369,15 @@ final class FileOperationRunner
             if ($published === null) {
                 self::confirm($payload, $planned);
                 $this->assertPublicSource();
-                FileOperationPayload::assertSource($this->detail['snapshot'], $this->source, false);
+                $this->confirmSourceRoot($streamed);
                 $this->point('before_publish');
                 self::confirm($payload, $planned);
                 $this->assertPublicSource();
-                FileOperationPayload::assertSource($this->detail['snapshot'], $this->source, false);
+                $this->confirmSourceRoot($streamed);
+                if ($streamed && !FileManagerState::matches(
+                    self::named(str_replace('\\', '/', dirname($target))), FileManagerState::identity($parent))) {
+                    throw self::conflict('fm_target_volume', 'هویت والد مقصد تغییر کرده است.');
+                }
                 $started = hrtime(true);
                 $ok = $this->job['directory']
                     ? $directoryPublisher !== null
@@ -328,6 +403,16 @@ final class FileOperationRunner
             $this->job['published_identity'] = FileManagerState::identity($published);
             $this->phase('published');
         });
+        return true;
+    }
+
+    private function confirmSourceRoot(bool $streamed): void
+    {
+        if ($streamed) {
+            $this->assertStreamRoot();
+        } else {
+            FileOperationPayload::assertSource($this->detail['snapshot'], $this->source, false);
+        }
     }
 
     private function detachSource(): void
@@ -440,6 +525,11 @@ final class FileOperationRunner
                 self::syncParents($this->stage);
             }
             $this->job['processed_files'] = $this->job['total_files'];
+            if ($this->detail['stream_move'] ?? false) {
+                $this->job['metadata_bytes'] = $this->job['total_bytes'];
+                $this->job['processed_entries'] = $this->job['total_entries'];
+                $this->job['remaining_entries'] = 0;
+            }
             if ($this->job['type'] === 'move' && !$this->job['directory']) {
                 $this->detail['completed_ctime'] = $this->confirmPublication()['ctime'];
                 $this->saveDetail();
@@ -549,8 +639,10 @@ final class FileOperationRunner
     private function sampleItems(): void
     {
         $sample = [];
-        foreach (array_slice($this->detail['snapshot']['entries'], 0, 8) as $entry) {
-            $name = $entry['path'] !== '' ? $entry['path']
+        $paths = $this->detail['move_inventory']['sample']
+            ?? array_column(array_slice($this->detail['snapshot']['entries'], 0, 8), 'path');
+        foreach ($paths as $path) {
+            $name = $path !== '' ? $path
                 : ($this->job['source'] ?? $this->job['trash_source'] ?? $this->job['destination'] ?? '');
             if (strlen($name) <= 400) {
                 $sample[] = $name;

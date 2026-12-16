@@ -2,6 +2,12 @@
 declare(strict_types=1);
 
 return [
+    'پیش‌نمایش در محدودهٔ فعلی کامل نشد. هیچ مجوز جایگزینی صادر نشد.' => 'The preview exceeded its current limits. Replacement authorization was withheld.',
+    'اعضای فهرست‌شده' => 'Inventoried entries',
+    'بازخوانی نشانگر فهرست‌برداری از بودجهٔ این گام گذشت.' => 'Replaying the inventory cursor exceeded the slice budget.',
+    'تعداد، عمق یا طول مسیر اعضای پوشه از حد عملیات بیشتر است.' => 'The directory exceeds the entry, depth or path limit.',
+    'مجموع حجم اعضای پوشه از حد عملیات بیشتر است.' => 'The total size exceeds the directory operation limit.',
+    'هویت والد مقصد تغییر کرده است.' => 'The destination parent identity changed.',
     'بایت منتقل‌شده با تغییر متادیتا' => 'Bytes moved through metadata changes',
     'اعضای بررسی‌شده' => 'Processed entries',
     'تعارض نوع عضو' => 'Entry type conflicts',

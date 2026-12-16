@@ -94,7 +94,7 @@ final class FileOperationStore
             || !in_array($header['state'] ?? null, ['queued', 'running', 'paused', 'retry_wait', 'recovery_required',
                 'completed', 'partially_completed', 'failed', 'cancelled'], true)
             || !in_array($header['phase'] ?? null, ['prepare', 'inventory', 'transfer', 'ready', 'publishing',
-                'published', 'removing_source', 'history', 'cleanup', 'purging', 'merge', 'done'], true)
+                'published', 'removing_source', 'history', 'cleanup', 'purging', 'merge', 'scan_move', 'done'], true)
             || (isset($header['conflict_policy']) && (!in_array($header['conflict_policy'], DirectoryMergePlan::POLICIES, true)
                 || !in_array($header['type'], ['copy', 'move'], true)))
             || !isset($header['created'], $header['updated'], $header['attempts'], $header['fingerprint'])
@@ -147,6 +147,11 @@ final class FileOperationStore
         if (($detail['version'] ?? null) !== 1 || ($detail['id'] ?? null) !== $id
             || !self::identityList($detail['initial_identity'] ?? null, 5) || !is_int($detail['initial_ctime'] ?? null)
             || !is_bool($detail['copy_payload'] ?? null) || !is_bool($detail['alternate_stage'] ?? null)
+            || (isset($detail['stream_move']) && ($detail['stream_move'] !== true || $detail['copy_payload']
+                || !self::identityList($detail['source_parent'] ?? null, 5)
+                || !self::identityList($detail['target_parent'] ?? null, 5)
+                || (isset($detail['move_inventory']) && !is_array($detail['move_inventory']))
+                || (isset($detail['move_validation']) && !is_array($detail['move_validation']))))
             || !is_int($detail['target_device'] ?? null) || !is_array($detail['history'] ?? null)
             || (isset($detail['directory_mode']) && !in_array($detail['directory_mode'], ['standard', 'strict'], true))
             || !array_is_list($detail['history']) || count($detail['history']) > 120

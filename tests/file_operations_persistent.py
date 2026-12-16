@@ -74,7 +74,8 @@ class DurableOperations(unittest.TestCase):
             if job['state'] == 'retry_wait':
                 time.sleep(.15)
             next_job = self.call('run-batch', identifier, 4) or self.get(identifier)
-            metrics = ('state', 'phase', 'committed_bytes', 'verified_bytes', 'processed_files')
+            metrics = ('state', 'phase', 'committed_bytes', 'verified_bytes', 'processed_files',
+                       'inventory_entries', 'validation_entries')
             if any(next_job.get(key) != job.get(key) for key in metrics):
                 stalled_at = time.monotonic()
             job = next_job
@@ -537,24 +538,82 @@ class DurableOperations(unittest.TestCase):
         self.assertEqual(hashlib.sha256(leaf.read_bytes()).digest(), hashlib.sha256(fixture).digest())
         self.assertFalse((self.h.state / 'file-manager' / 'durable' / 'staging' / job['id']).exists())
 
-    @unittest.skipUnless(platform.system() == 'Linux', 'Linux scalability observation')
-    def test_metadata_inventory_small_tree_and_bounded_rejection(self):
-        source = self.root / 'many-files'
-        source.mkdir()
-        for index in range(1000):
-            (source / f'entry-{index:05}.mkv').touch()
-        original_inode = source.stat().st_ino
-        job = self.finish(self.queue('move', source.name, 'moved-files')['id'])
-        self.assertEqual((self.root / 'moved-files').stat().st_ino, original_inode)
-        self.assertEqual(self.offset(job), 0)
-        self.evidence('metadata_move_many_entries', entries=1001, committed_bytes=self.offset(job),
-                      inventory_ms=job.get('inventory_ms'), validation_ms=job.get('validation_ms'),
-                      publication_ms=job.get('publication_ms'))
-        for index in range(4096):
-            (self.root / 'moved-files' / f'extra-{index:05}.mkv').touch()
-        self.assertEqual(self.queue('move', 'moved-files', 'outside-budget', rejected=True), 'fo_inventory_limit')
-        self.assertFalse((self.root / 'outside-budget').exists())
-        self.evidence('metadata_inventory_limit', entries=5097, destination_intact=True)
+    def test_streamed_move_across_inventory_sizes(self):
+        sizes = (1000, 4096, 4097, 10000, 25000, 50000) if os.getenv('HFF_LARGE_MOVE') else (4097,)
+        for entries in sizes:
+            with self.subTest(entries=entries):
+                source = self.root / f'from-{entries}'
+                target = self.root / f'to-{entries}'
+                source.mkdir()
+                for index in range(entries - 1):
+                    (source / f'entry-{index:05}.mkv').touch()
+                (source / 'entry-00000.mkv').write_bytes(b'metadata fixture')
+                if os.getenv('HFF_LARGE_MOVE'):
+                    preview_target = self.root / f'preview-{entries}'
+                    preview_target.mkdir()
+                    preview = self.call('merge-preview', 'copy', source.name, preview_target.name, 'merge_overwrite')
+                    if entries <= 4096:
+                        self.assertEqual(preview['preview_state'], 'ready', preview)
+                        self.assertEqual(preview['summary']['add'], entries - 1)
+                        unused = self.queue('copy', source.name, f'copy-{entries}')
+                        self.call('control', unused['id'], 'cancel')
+                        copy_inventory = 'admitted and cancelled before transfer'
+                    else:
+                        self.assertEqual(preview['preview_state'], 'incomplete', preview)
+                        self.assertNotIn('preview_token', preview)
+                        self.assertEqual(self.queue('copy', source.name, f'copy-{entries}', rejected=True),
+                                         'fo_inventory_limit')
+                        copy_inventory = 'fo_inventory_limit'
+                    self.assertFalse((self.root / f'copy-{entries}').exists())
+                    self.evidence('legacy_directory_limits', entries=entries, preview=preview['preview_state'],
+                                  copy_inventory=copy_inventory)
+
+                def manifest(path):
+                    return {member.name: (stat.st_dev, stat.st_ino, stat.st_size)
+                            for member in path.iterdir() for stat in (member.stat(),)}
+
+                expected = manifest(source)
+                root_identity = (source.stat().st_dev, source.stat().st_ino)
+                started = time.monotonic()
+                queued = self.queue('move', source.name, target.name)
+                if entries == 4097:
+                    self.crash(queued['id'], 'before_move_scan_checkpoint')
+                    self.crash(queued['id'], 'after_move_scan_checkpoint')
+                    self.assertFalse(target.exists())
+                resumed = time.monotonic()
+                job = self.finish(queued['id'])
+                self.assertEqual((target.stat().st_dev, target.stat().st_ino), root_identity)
+                self.assertEqual(manifest(target), expected)
+                self.assertEqual((target / 'entry-00000.mkv').read_bytes(), b'metadata fixture')
+                self.assertFalse(source.exists())
+                self.assertEqual(job['total_entries'], entries)
+                self.assertEqual(self.offset(job), 0)
+                self.assertEqual(job['metadata_bytes'], len(b'metadata fixture'))
+                detail = self.h.state / 'file-manager' / 'durable' / 'jobs' / (queued['id'] + '.data')
+                self.evidence('streamed_metadata_move', entries=entries, committed_bytes=self.offset(job),
+                              metadata_bytes=job['metadata_bytes'], final_detail_bytes=detail.stat().st_size,
+                              wall_ms=round((time.monotonic() - started) * 1000, 3),
+                              resumed_wall_ms=round((time.monotonic() - resumed) * 1000, 3) if entries == 4097 else None,
+                              inventory_ms=job.get('inventory_ms'), validation_ms=job.get('validation_ms'),
+                              publication_ms=job.get('publication_ms'))
+
+    def test_streamed_move_detects_nested_change_and_cancels(self):
+        source, target = self.root / 'before', self.root / 'after'
+        nested = source / 'nested'
+        nested.mkdir(parents=True)
+        member = nested / 'sample.mkv'
+        member.write_bytes(b'original')
+        job = self.queue('move', source.name, target.name)
+        self.crash(job['id'], 'after_move_scan_checkpoint')
+        self.assertEqual(self.get(job['id'])['phase'], 'ready')
+        member.write_bytes(b'changed content')
+        result = self.finish(job['id'], 'recovery_required')
+        self.assertEqual(result['reason'], 'fm_source_changed')
+        self.assertFalse(target.exists())
+        self.assertEqual(member.read_bytes(), b'changed content')
+        self.call('control', job['id'], 'cancel')
+        self.finish(job['id'], 'cancelled')
+        self.assertTrue(member.exists())
 
     def test_persistent_directory_copy_move_trash_restore(self):
         source = self.root / 'publication-tree'

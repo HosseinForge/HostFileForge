@@ -20,7 +20,7 @@ const QUEUE_STATES = [
     'cancelled'=>'لغوشده',
 ];
 const QUEUE_PHASES = [
-    'prepare'=>'آماده‌سازی', 'inventory'=>'فهرست‌برداری', 'transfer'=>'انتقال و راستی‌آزمایی داده',
+    'prepare'=>'آماده‌سازی', 'inventory'=>'فهرست‌برداری', 'scan_move'=>'فهرست‌برداری', 'transfer'=>'انتقال و راستی‌آزمایی داده',
     'ready'=>'آمادهٔ انتشار', 'publishing'=>'در حال انتشار', 'published'=>'منتشرشده',
     'removing_source'=>'در حال برداشتن مبدأ', 'history'=>'ثبت تاریخچه',
     'cleanup'=>'پاک‌سازی موقت', 'purging'=>'حذف دائمی', 'done'=>'پایان',
@@ -42,6 +42,7 @@ const QUEUE_REPORT_FIELDS = [
     'copy_ms','verify_ms','fsync_ms','journal_ms','lock_ms','peak_memory_bytes',
     'conflict_policy','metadata_bytes','processed_entries','remaining_entries','merged_directories',
     'replaced_files','skipped_files','renamed_conflicts','type_conflicts',
+    'inventory_entries','validation_entries','total_entries',
 ];
 
 $method = request_string($_SERVER, 'REQUEST_METHOD');
@@ -433,7 +434,7 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
     $title = t(QUEUE_TYPES[$job['type']] ?? 'عملیات فایل');
     $canStep = in_array($state, ['queued','running','retry_wait'], true);
     $canCancel = in_array($state, ['queued','running','retry_wait','paused','recovery_required'], true)
-        && in_array($phase, ['prepare','inventory','transfer','ready','merge'], true) && empty($job['cancel_requested']);
+        && in_array($phase, ['prepare','inventory','scan_move','transfer','ready','merge'], true) && empty($job['cancel_requested']);
     ?>
     <article class="queue-card" data-queue-id="<?= e($id) ?>" data-state="<?= e($state) ?>" data-phase="<?= e($phase) ?>"
              data-bytes="<?= $processed ?>" data-total="<?= $total ?>" data-rate-bytes="<?= $rateBytes ?>">
@@ -452,6 +453,13 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
             <div><dt><?= th('بایت منتقل‌شده با تغییر متادیتا') ?></dt><dd><?= e((string)($job['metadata_bytes'] ?? 0)) ?></dd></div>
             <div><dt><?= th('اعضای بررسی‌شده') ?></dt><dd><?= e((string)($job['processed_entries'] ?? 0)) ?></dd></div>
             <div><dt><?= th('تعارض نوع عضو') ?></dt><dd><?= e((string)($job['type_conflicts'] ?? 0)) ?></dd></div>
+        </dl>
+        <?php endif; ?>
+        <?php if (isset($job['inventory_entries'])): ?>
+        <dl class="queue-metrics">
+            <div><dt><?= th('اعضای فهرست‌شده') ?></dt><dd><?= e((string)$job['inventory_entries']) ?></dd></div>
+            <div><dt><?= th('اعضای بررسی‌شده') ?></dt><dd><?= e((string)($job['validation_entries'] ?? 0)) ?></dd></div>
+            <div><dt><?= th('بایت منتقل‌شده با تغییر متادیتا') ?></dt><dd><?= e((string)($job['metadata_bytes'] ?? 0)) ?></dd></div>
         </dl>
         <?php endif; ?>
         <?php if ($percent !== null): ?>

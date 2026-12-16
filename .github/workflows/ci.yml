@@ -66,20 +66,29 @@ jobs:
           chmod 700 "$wrapper/php"
           export PATH="$wrapper:$PATH" TEST_PHP="$wrapper/php" HOSTFILEFORGE_DIRECTORY_MODE=standard HFF_TEST_PHP_ONLY=1
           php -r 'if (function_exists("proc_open") || function_exists("exec") || function_exists("shell_exec") || function_exists("system") || function_exists("passthru") || function_exists("popen")) exit(1); try { FFI::cdef("int renameat2(int,const char*,int,const char*,unsigned int);"); exit(1); } catch (Throwable $unavailable) {}'
-          python tests/file_operations_persistent.py DurableOperations.test_persistent_directory_copy_move_trash_restore DurableOperations.test_metadata_inventory_small_tree_and_bounded_rejection DurableOperations.test_merge_policies_and_copy_independence DurableOperations.test_merge_move_crash_and_stale_preview DurableOperations.test_merge_type_conflicts_and_single_file_keep_both
+          python tests/file_operations_persistent.py DurableOperations.test_persistent_directory_copy_move_trash_restore DurableOperations.test_streamed_move_across_inventory_sizes DurableOperations.test_merge_policies_and_copy_independence DurableOperations.test_merge_move_crash_and_stale_preview DurableOperations.test_merge_type_conflicts_and_single_file_keep_both
           python tests/media_library.py MediaLibraryTest.test_zip_roundtrip_and_limits MediaLibraryTest.test_extract_recovers_after_directory_publication MediaLibraryTest.test_batch_rename_and_undo
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: f72efa9a308a68b45910f366403fe7dc0869d27e
+          ref: 0a5c2ff17a1a35624d3ca2322e70a12595e1e35e
           path: .ci-baseline
           persist-credentials: false
       - name: Shared writers and existing state
         run: |
-          python tests/file_operations_persistent.py DurableOperations.test_downloader_reservations_aliases_and_destination_conflict DurableOperations.test_source_disappearing_and_mutated_directory
+          python tests/file_operations_persistent.py DurableOperations.test_downloader_reservations_aliases_and_destination_conflict DurableOperations.test_source_disappearing_and_mutated_directory DurableOperations.test_streamed_move_detects_nested_change_and_cancels
           python tests/file_operations_persistent.py DurableOperations.test_merge_policies_and_copy_independence DurableOperations.test_merge_move_crash_and_stale_preview DurableOperations.test_merge_type_conflicts_and_single_file_keep_both DurableOperations.test_merge_paused_copy_cancels_before_replacement
           python tests/uploads.py --baseline-root .ci-baseline UploadTests.test_shared_reservations_and_destination_race UploadTests.test_upgrade_preserves_prior_operations_and_partial
           python tests/media_library.py --baseline-root .ci-baseline MediaLibraryTest.test_batch_rename_and_undo MediaLibraryTest.test_extract_recovers_after_directory_publication MediaLibraryTest.test_upgrade_preserves_prior_upload_and_jobs
           python tests/file_manager.py Web.test_package_smoke_completed_history_and_reuse
+      - name: Large directories and remaining loopback regressions
+        if: runner.os == 'Linux' && matrix.php == '8.3'
+        env:
+          HFF_LARGE_MOVE: '1'
+          HFF_TEST_PHP_ONLY: '1'
+        run: |
+          python tests/file_operations_persistent.py DurableOperations.test_streamed_move_across_inventory_sizes
+          python tests/uploads.py UploadTests.test_resume_replay_conflict_wrong_source_and_cancel
+          python tests/optimizer_web.py
       - name: ZIP runtime
         run: |
           python tests/media_library.py MediaLibraryTest.test_archive_total_integer_boundaries MediaLibraryTest.test_archive_limits_are_configured_and_checked MediaLibraryTest.test_zip_roundtrip_and_limits

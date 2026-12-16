@@ -97,8 +97,8 @@ try {
             if ($destination === null) {
                 throw new JobError('fm_conflict_policy', 'سیاست تعارض برای این عملیات معتبر نیست.', 422);
             }
-            $result = ['status' => 'preview', 'message' => t('پیش‌نمایش تعارض')]
-                + FileOperationQueue::preview($action, $source, $destination, $policy, $csrf);
+            $result = ['status' => 'preview'] + FileOperationQueue::preview($action, $source, $destination, $policy, $csrf)
+                + ['message' => t('پیش‌نمایش تعارض')];
         } elseif ($queued) {
             $job = FileOperationQueue::enqueue($action === 'delete' ? 'trash' : $action, $source, $destination,
                 $guard, $csrf, requestId: $requestId === '' ? null : $requestId, conflictPolicy: $policy,
