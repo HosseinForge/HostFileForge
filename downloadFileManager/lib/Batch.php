@@ -6,23 +6,26 @@ final class FileManagerBatch
     public const MAX_ITEMS = 8;
 
     public static function run(string $action, string $items, string $target, string $csrf,
-        bool $queued = false, string $requestId = '', string $policy = 'abort', bool $preview = false): array
+        bool $queued = false, string $requestId = '', string $policy = 'abort', bool $preview = false, bool $durable = false): array
     {
         $action = substr($action, 5);
         if (!in_array($action, ['copy','move','delete'], true)) {
             throw new JobError('fm_batch', t('نوع عملیات گروهی معتبر نیست.'), 400);
         }
         DirectoryMergePlan::requirePolicy($action, $policy);
+        if ($durable && ($policy !== 'abort' || $preview)) {
+            throw new JobError('fm_conflict_policy', t('fm.batchNoReplace'), 422);
+        }
         $queued = $queued || $action === 'delete' || $policy !== 'abort';
         try {
             $sources = json_decode($items, true, 5, JSON_THROW_ON_ERROR);
         } catch (JsonException $error) {
             $sources = null;
         }
-        if (!is_array($sources) || !array_is_list($sources) || $sources === [] || count($sources) > self::MAX_ITEMS) {
-            throw new JobError('fm_batch', t('هر عملیات گروهی حداکثر هشت مورد دارد.'), 422);
+        if (!is_array($sources) || !array_is_list($sources) || $sources === [] || count($sources) > ($durable ? FileOperationBatch::MAX_ITEMS : self::MAX_ITEMS)) {
+            throw new JobError('fm_batch', t($durable ? 'fm.batchLimit' : 'هر عملیات گروهی حداکثر هشت مورد دارد.'), 422);
         }
-        if ($action !== 'delete') {
+        if (!$durable && $action !== 'delete') {
             $parent = managerEntry($target);
             if (($parent['mode'] & 0170000) !== 0040000) {
                 throw new JobError('fm_parent', t('مقصد باید پوشه باشد.'), 422);
@@ -36,7 +39,7 @@ final class FileManagerBatch
                 throw new JobError('fm_batch_item', t('انتخاب نامعتبر یا منقضی است.'), 400);
             }
             $path = $item['path'];
-            foreach ($plan as $old) {
+            foreach ($durable ? [] : $plan as $old) {
                 if (FileManagerState::overlap($old['path'], $path)) {
                     throw new JobError('fm_overlap', t('مورد تکراری یا پوشهٔ والد و فرزند هم‌زمان انتخاب شده است.'), 409);
                 }
@@ -50,10 +53,16 @@ final class FileManagerBatch
                 $destinations[$key] = true;
             }
             $token = $item['preview_token'] ?? '';
-            if (!is_string($token) || ($token !== '' && preg_match('/\A[a-f0-9]{64}\z/D', $token) !== 1)) {
+            if (!is_string($token) || ($durable && $token !== '') || ($token !== '' && preg_match('/\A[a-f0-9]{64}\z/D', $token) !== 1)) {
                 throw new JobError('fm_merge_stale', DirectoryMergePlan::STALE, 409);
             }
             $plan[] = ['path'=>$path, 'guard'=>$item['guard'], 'destination'=>$destination, 'preview_token'=>$token];
+        }
+        if ($durable) {
+            $job = FileOperationQueue::enqueueBatch($action === 'delete' ? 'trash' : $action, $plan,
+                $action === 'delete' ? '' : $target, $csrf, $requestId);
+            return ['status'=>'queued', 'operation_id'=>$job['id'], 'total'=>count($plan),
+                'message'=>t('تمام موارد در صف ثبت شدند.')];
         }
         if ($preview) {
             if ($action === 'delete') {

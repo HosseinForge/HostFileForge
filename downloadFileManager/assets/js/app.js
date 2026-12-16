@@ -149,6 +149,7 @@ const csrf = modalForm.elements.namedItem('csrf').value;
 const selected = new Map();
 const selectionLimit = 200;
 const batchLimit = Number(document.getElementById('fm-selection').dataset.batchLimit);
+const directLimit = Number(document.getElementById('fm-selection').dataset.directLimit);
 const selectionFilters = ['q','match','scope','type','ext','min','max','after','before'];
 let selectionScope = currentSelectionScope();
 let lastSelected = null;
@@ -588,15 +589,19 @@ function openOperation(action, items, fromClipboard = false) {
         operationTrigger = {element:opener.closest('.item-menu')?.querySelector('summary') || opener,path:row?.dataset.path};
     }
     mobileInspection = false;
-    operation = {action,items,fromClipboard};
+    const durable = items.length > directLimit;
+    operation = {action,items,fromClipboard,durable};
     document.getElementById('operation-title').textContent = labels[action];
     operationContent.replaceChildren();
     operationStatus.textContent = '';
     confirmButton.hidden = false;
     confirmButton.disabled = false;
     if (items.length) {
-        const list = node('ul','',operationContent);
+        const paths = durable ? node('details','',operationContent) : operationContent;
+        if (durable) node('summary',FilmBaz.t("fm.batchReview",{count:FilmBaz.number(items.length)}),paths);
+        const list = node('ul','',paths);
         for (const item of items) pathLabel(node('li',FilmBaz.t("fm.source") + ' ',list),item.path);
+        if (durable) node('p',FilmBaz.t("fm.batchNoReplace"),operationContent);
     }
     if (action === 'delete') {
         node('p',FilmBaz.t("درخواست انتقال در صف ثبت می‌شود. موارد پس از انجام عملیات از سطل زباله قابل بازیابی هستند."),operationContent);
@@ -606,7 +611,9 @@ function openOperation(action, items, fromClipboard = false) {
         target.value = current.dataset.path;
         target.maxLength = 1000;
         target.dir = 'auto';
-        const preview = node('ul','',operationContent);
+        const destinations = durable ? node('details','',operationContent) : operationContent;
+        if (durable) node('summary',FilmBaz.t("fm.destination"),destinations);
+        const preview = node('ul','',destinations);
         preview.className = 'fm-destination fm-preview-list';
         const update = () => {
             resetApproval();
@@ -634,7 +641,7 @@ function openOperation(action, items, fromClipboard = false) {
             name.required = true;
             name.maxLength = 1000;
             name.addEventListener('input',update);
-        } else {
+        } else if (!durable) {
             const mode = node('select','',node('label',FilmBaz.t("روش اجرا"),operationContent));
             mode.name = 'run_mode';
             node('option',FilmBaz.t("ثبت در صف (مناسب فایل‌های حجیم)"),mode).value = 'background';
@@ -703,14 +710,17 @@ function requestBody(fields) {
 document.getElementById('advanced-form').addEventListener('submit', async event => {
     event.preventDefault();
     if (busy || !operation) return;
-    const {action,items,fromClipboard} = operation;
+    const {action,items,fromClipboard,durable} = operation;
     const fields = new FormData(event.target);
     const policy = fields.get('conflict_policy') || 'abort';
     const itemFields = items.map(({path,guard}) => fields.get('new_name') ? {path,guard,name:fields.get('new_name')} : {path,guard});
     const payload = requestBody({ action: action === 'mkdir' ? action : 'bulk_' + action, target_path:fields.get('target_path') || '' });
     if (action === 'mkdir') payload.set('new_name',fields.get('new_name'));
     else payload.set('items',JSON.stringify(itemFields));
-    if (fields.has('run_mode')) payload.set('run_mode',fields.get('run_mode'));
+    if (durable) {
+        payload.set('durable_batch','1');
+        payload.set('run_mode','background');
+    } else if (fields.has('run_mode')) payload.set('run_mode',fields.get('run_mode'));
     let previewOnly = false;
     let approvalKey = '';
     if (policy !== 'abort') {
@@ -728,7 +738,7 @@ document.getElementById('advanced-form').addEventListener('submit', async event 
                 preview_token:operation.approval.tokens.get(item.path) || ''}))));
         }
     }
-    const queued = action === 'delete' || fields.get('run_mode') === 'background' || policy !== 'abort';
+    const queued = durable || action === 'delete' || fields.get('run_mode') === 'background' || policy !== 'abort';
     if (queued && !previewOnly) {
         const values = new URLSearchParams(payload);
         values.delete('request_id');
@@ -831,6 +841,12 @@ document.getElementById('advanced-form').addEventListener('submit', async event 
                 }
             }
         }
+        if (durable && result.operation_id && result.status === 'queued') {
+            for (const item of items) selected.delete(item.path);
+            operationContent.replaceChildren();
+            node('a',FilmBaz.t("باز کردن مرکز عملیات فایل"),operationContent).href =
+                'operations.php?job=' + encodeURIComponent(result.operation_id);
+        }
         if (result.created) {
             operationContent.replaceChildren();
             const list = node('ul','',operationContent);
@@ -850,7 +866,7 @@ document.getElementById('advanced-form').addEventListener('submit', async event 
             button(FilmBaz.t("بازکردن وضعیت بازیابی"),operationContent,() => location.reload());
         } else if (result.counts?.queued) {
             node('a',FilmBaz.t("باز کردن مرکز عملیات فایل"),operationContent).href = 'operations.php';
-        } else navigate(new URL(location.href));
+        } else if (!durable) navigate(new URL(location.href));
     } catch (error) {
         operationStatus.textContent = error.message || FilmBaz.t("نتیجه مشخص نیست. وضعیت بازیابی را بررسی کنید.");
         if (error instanceof TypeError || error instanceof SyntaxError) {

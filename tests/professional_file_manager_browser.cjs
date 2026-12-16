@@ -9,7 +9,7 @@ module.exports = async function testFileManager(ui, password) {
     const row = path => 'tr[data-path=' + JSON.stringify(path) + ']';
     const active = '#operation-dialog[open]';
     const sm = '#selection-status';
-    const results = {mobile:[], desktop:[], layout:[], performance:[]};
+    const results = {mobile:[], desktop:[], layout:[], performance:[], bulk:[]};
     const exists = selector => evaluate('Boolean(document.querySelector(' + JSON.stringify(selector) + '))');
     async function wait(selector, description = selector) {
         try {
@@ -165,6 +165,32 @@ module.exports = async function testFileManager(ui, password) {
         await field('input[name=q]', 'entry-28');
         await wait(pageTwo, 'Changed filter');
         await wait('#fm-selection[hidden]', 'Changing filter clears off-page selection');
+
+        const bulk = 'bulk-touch-' + width;
+        const bulkFirst = row(bulk + '/entry-00.srt');
+        const bulkSecond = row(bulk + '/entry-24.srt');
+        await navigate(listing(bulk) + '&limit=25', bulkFirst);
+        await tap(bulkFirst + ' .fm-check');
+        await tap('.pager a[href*="page=2"]');
+        await wait(bulkSecond);
+        for (let index = 24; index < 32; index++) await tap(row(bulk + '/entry-' + index + '.srt') + ' .fm-check');
+        await tap('#fm-selection .more-tools summary');
+        await tap('#fm-selection button[data-command=cut]');
+        await tap('#paste-files');
+        await field('#operation-content [name=target_path]',bulk + '/sink');
+        await wait(active + ' details summary');
+        await checkLayout('touch-' + width + '-bulk-review',width);
+        await capture('workflow-' + width + '-bulk-review');
+        await tap('#operation-confirm');
+        const batchLink = await lastJob();
+        await navigate(batchLink,'.queue-card');
+        await wait('.queue-card section');
+        await checkLayout('touch-' + width + '-bulk-results',width);
+        await capture('workflow-' + width + '-bulk-results');
+        const bulkState = await evaluate('document.querySelector(".queue-card").dataset.state');
+        assert.equal(bulkState,'queued');
+        results.bulk.push({width, id:new URL(batchLink,'http://127.0.0.1').searchParams.get('job'), selected:9, initialState:bulkState});
+
         await navigate(listing(work), alpha);
         const start = Date.now();
         await field('input[name=q]','alpha.srt');
@@ -348,7 +374,7 @@ module.exports = async function testFileManager(ui, password) {
         await navigate(route);
         await eventually(() => evaluate('hffBrowser.lcp > 0'),'File Manager LCP');
         results.performance.push({width,...await evaluate(`({
-            lcp:hffBrowser.lcp,cls:hffBrowser.cls,dom:document.querySelectorAll('*').length,
+            lcp:hffBrowser.lcp,cls:hffBrowser.cls,shifts:hffBrowser.shifts,timeline:hffBrowser.timeline,paint:hffBrowser.paint,dom:document.querySelectorAll('*').length,
             scriptCss:performance.getEntriesByType('resource').filter(r=>/\\.(?:js|css)$/.test(r.name)).reduce((n,r)=>n+r.encodedBodySize,0),
             initialRequests:performance.getEntriesByType('resource').length + 1
         })`)});

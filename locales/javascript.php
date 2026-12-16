@@ -5,6 +5,8 @@ return [
     'fm.selectionTotal',
     'fm.selectionMax',
     'fm.selectionScope',
+    'fm.batchReview',
+    'fm.batchNoReplace',
     'fm.selectedIdentityChanged',
     'tools.selection',
     'tools.browse',

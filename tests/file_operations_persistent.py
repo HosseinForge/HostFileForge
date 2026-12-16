@@ -43,7 +43,8 @@ class DurableOperations(unittest.TestCase):
         if ffi is not None:
             command[1:1] = ['-d', f'ffi.enable={ffi}']
         process = subprocess.run(command, env=self.h.env, cwd=transfer.ROOT,
-                                 capture_output=True, timeout=300, check=True)
+                                 capture_output=True, timeout=300)
+        self.assertEqual(process.returncode, 0, process.stderr.decode('utf-8', 'replace'))
         self.assertEqual(process.stderr, b'', process.stderr.decode('utf-8', 'replace'))
         envelope = json.loads(process.stdout)
         self.peak_php = max(self.peak_php, envelope['peak_php_bytes'])
@@ -121,6 +122,97 @@ class DurableOperations(unittest.TestCase):
         if OPTIONS.evidence:
             with Path(OPTIONS.evidence).open('a', encoding='utf-8') as stream:
                 stream.write(encoded + '\n')
+
+    def test_durable_bulk_capacity_replay_and_trash(self):
+        sizes = [(8, 'copy'), (9, 'move'), (25, 'trash')]
+        if os.environ.get('HFF_LARGE_BATCH'):
+            sizes += [(50, 'copy'), (100, 'move'), (200, 'copy'), (200, 'trash')]
+        for index, (size, kind) in enumerate(sizes):
+            with self.subTest(kind=kind, size=size):
+                source = self.root / f'bulk-{index}'
+                target = self.root / f'output-{index}'
+                source.mkdir()
+                target.mkdir()
+                expected = {}
+                for number in range(size):
+                    name = f'member-{number:03d}.mkv'
+                    content = f'{kind}:{index}:{number}'.encode()
+                    (source / name).write_bytes(content)
+                    expected[name] = hashlib.sha256(content).hexdigest()
+                request = secrets.token_hex(16)
+                parent = self.call('enqueue-batch', kind, source.name, target.name if kind != 'trash' else '', request)
+                identifier = parent['id']
+                self.assertEqual(self.call('enqueue-batch', kind, source.name,
+                                           target.name if kind != 'trash' else '', request)['id'], identifier)
+                if index == 0:
+                    fillers = []
+                    for position in range(31):
+                        name = f'filler-{position:02d}.mkv'
+                        (self.root / name).write_bytes(b'filler')
+                        fillers.append(self.queue('copy', name, 'copy-' + name)['id'])
+                    self.assertEqual(self.call('step', identifier, 2)['state'], 'retry_wait')
+                    self.assertEqual(self.call('batch-results', identifier, 1)['counts']['pending'], size)
+                    for job in fillers:
+                        self.call('control', job, 'cancel')
+                    time.sleep(2.05)
+                    self.crash(identifier, 'batch-outcome-committed')
+                self.finish(identifier)
+                results = self.call('batch-results', identifier, 1)
+                self.assertEqual(results['counts']['completed'], size)
+                self.assertEqual(results['pages'], (size + 19) // 20)
+                if kind != 'trash':
+                    actual = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in target.iterdir()}
+                else:
+                    trash = [item for item in self.call('overview')['trash'] if item['source'].startswith(source.name + '/')]
+                    private = self.h.state / 'file-manager' / 'durable' / 'trash'
+                    actual = {Path(item['source']).name: hashlib.sha256((private / item['id']).read_bytes()).hexdigest()
+                              for item in trash}
+                    restored = trash[0]
+                    self.finish(self.queue('restore', trash=restored['id'])['id'])
+                    self.assertEqual(hashlib.sha256((self.root / restored['source']).read_bytes()).hexdigest(),
+                                     expected[Path(restored['source']).name])
+                self.assertEqual(actual, expected)
+                if kind == 'copy':
+                    self.assertEqual({f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in source.iterdir()}, expected)
+                    self.assertTrue(all((source / name).stat().st_ino != (target / name).stat().st_ino
+                                        for name in expected))
+                elif kind == 'move':
+                    self.assertFalse(list(source.iterdir()))
+                self.evidence('bulk', kind=kind, size=size, sha256=hashlib.sha256(
+                    json.dumps(actual, sort_keys=True).encode()).hexdigest(), **results['counts'])
+
+    def test_durable_bulk_partial_cancel_and_retry(self):
+        source = self.root / 'bulk'
+        target = self.root / 'output'
+        source.mkdir()
+        target.mkdir()
+        for number in range(9):
+            (source / f'{number}.mkv').write_bytes(bytes([number]))
+        # Item 2 shares the parent's job lock bucket.
+        first = '0000000000000000000000000000013b'
+        occupied = target / '0.mkv'
+        occupied.write_bytes(b'external')
+        self.assertEqual(self.call('enqueue-batch', 'copy', 'bulk', 'output', first, rejected=True), 'fm_exists')
+        self.assertEqual(self.call('overview')['jobs'], [])
+        occupied.unlink()
+        parent = self.call('enqueue-batch', 'copy', 'bulk', 'output', first)
+        occupied.write_bytes(b'external')
+        self.finish(parent['id'], 'partially_completed')
+        self.assertEqual(occupied.read_bytes(), b'external')
+        self.assertEqual(self.call('batch-results', parent['id'], 1)['counts']['failed'], 1)
+        good = target / '1.mkv'
+        expected_inode = good.stat().st_ino
+        occupied.unlink()
+        self.call('control', parent['id'], 'retry')
+        self.finish(parent['id'])
+        self.assertEqual(good.stat().st_ino, expected_inode)
+        self.assertEqual(occupied.read_bytes(), b'\\0')
+        cancelled = self.call('enqueue-batch', 'trash', 'bulk', '', secrets.token_hex(16))
+        self.call('control', cancelled['id'], 'cancel')
+        self.finish(cancelled['id'], 'cancelled')
+        self.assertEqual(self.call('batch-results', cancelled['id'], 1)['counts']['skipped'], 9)
+        self.assertEqual(len(list(source.iterdir())), 9)
+        self.evidence('bulk_partial_cancel_retry', preserved_inode=expected_inode, files=9)
 
     def test_interrupted_first_initialization_can_be_completed(self):
         private = self.h.state / 'file-manager'

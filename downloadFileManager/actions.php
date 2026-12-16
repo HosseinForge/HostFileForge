@@ -21,7 +21,8 @@ $advanced = $requested === 'mkdir' || str_starts_with($requested, 'bulk_');
 $mode = request_string($_POST, 'run_mode');
 $policy = request_string($_POST, 'conflict_policy') ?: 'abort';
 $preview = request_string($_POST, 'merge_preview') === '1';
-$queued = in_array($requested, ['delete', 'bulk_delete'], true)
+$durable = request_string($_POST, 'durable_batch') === '1' && str_starts_with($requested, 'bulk_');
+$queued = $durable || in_array($requested, ['delete', 'bulk_delete'], true)
     || (($mode === 'background' || $policy !== 'abort' || $preview)
         && in_array($requested, ['copy', 'move', 'bulk_copy', 'bulk_move'], true));
 $requestId = request_string($_POST, 'request_id');
@@ -37,8 +38,8 @@ $statusCode = 200;
 
 try {
     $keys = ['csrf', 'action', 'item_path', 'current_path', 'target_path', 'new_name', 'item_guard', 'operation_id',
-        'items', 'request_id', 'run_mode', 'conflict_policy', 'merge_preview', 'preview_token'];
-    $bodyLimit = $advanced ? 65536 : 16384;
+        'items', 'request_id', 'run_mode', 'conflict_policy', 'merge_preview', 'preview_token', 'durable_batch'];
+    $bodyLimit = $durable ? 1048576 : ($advanced ? 65536 : 16384);
     if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > $bodyLimit) {
         throw new JobError('fm_large_request', t('اندازهٔ درخواست از حد مجاز بیشتر است.'), 413);
     }
@@ -61,6 +62,9 @@ try {
             $seen[$key] = true;
         }
     }
+    if (isset($_POST['durable_batch']) && !$durable) {
+        throw new JobError('fm_input', t('پارامترهای درخواست معتبر نیستند.'), 400);
+    }
     $current = safeRelativePathFromRequest('current_path');
     $action = request_string($_POST, 'action');
     DirectoryMergePlan::requirePolicy(str_starts_with($action, 'bulk_') ? substr($action, 5) : $action, $policy);
@@ -82,7 +86,7 @@ try {
         $result = $operations->createDirectory($name === '' || $parent === '' ? $name : $parent . '/' . $name);
     } elseif (str_starts_with($action, 'bulk_')) {
         $result = FileManagerBatch::run($action, request_string($_POST, 'items'),
-            safeRelativePathFromRequest('target_path'), $csrf, $queued, $requestId, $policy, $preview);
+            safeRelativePathFromRequest('target_path'), $csrf, $queued, $requestId, $policy, $preview, $durable);
     } else {
         $source = safeRelativePathFromRequest('item_path');
         $base = basename($source);

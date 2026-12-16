@@ -313,7 +313,7 @@ class Shell(unittest.TestCase):
             self.fixture_transfer_history()
         transfer_fixture = self.transfer_fixtures() if OPTIONS.transfers_only else None
         tools_fixture = self.tool_fixtures() if OPTIONS.tools_only else None
-        if OPTIONS.file_manager or OPTIONS.file_manager_only:
+        if OPTIONS.file_manager or OPTIONS.file_manager_only or OPTIONS.layout_trace:
             for width in (320, 390):
                 folder = self.h.downloads / f'work-{width}'
                 folder.mkdir()
@@ -324,11 +324,12 @@ class Shell(unittest.TestCase):
                     location = folder / branch
                     location.mkdir(parents=True)
                     (location / 'same.srt').write_bytes(payload)
-                paged = self.h.downloads / f'pagination-{width}'
-                paged.mkdir()
-                (paged / 'sink').mkdir()
-                for index in range(32):
-                    (paged / f'entry-{index:02}.srt').write_bytes(f'page fixture {index}'.encode())
+                for prefix in ('pagination', 'bulk-touch'):
+                    paged = self.h.downloads / f'{prefix}-{width}'
+                    paged.mkdir()
+                    (paged / 'sink').mkdir()
+                    for index in range(32):
+                        (paged / f'entry-{index:02}.srt').write_bytes(f'page fixture {index}'.encode())
         runner = ROOT / 'tests' / 'application_shell_browser.cjs'
         profile = self.h.path / 'chrome-m03'
 
@@ -349,7 +350,7 @@ class Shell(unittest.TestCase):
         result = subprocess.run([shutil.which('node') or 'node', str(runner), self.url, OPTIONS.chrome,
                                  str(profile), OPTIONS.output or '', OPTIONS.axe or '',
                                  'matrix' if OPTIONS.matrix else 'smoke',
-                                 'quality-metrics' if OPTIONS.quality_metrics else 'tools-only' if OPTIONS.tools_only else 'tool-metrics' if OPTIONS.tool_metrics
+                                 'layout-trace' if OPTIONS.layout_trace else 'quality-metrics' if OPTIONS.quality_metrics else 'tools-only' if OPTIONS.tools_only else 'tool-metrics' if OPTIONS.tool_metrics
                                  else 'transfers-only' if OPTIONS.transfers_only else 'transfer-metrics' if OPTIONS.transfer_metrics
                                  else 'file-manager-only' if OPTIONS.file_manager_only else 'file-manager' if OPTIONS.file_manager else ''],
                                 input=json.dumps({'password': self.password, 'brand': BRANDS[OPTIONS.brand],
@@ -357,6 +358,19 @@ class Shell(unittest.TestCase):
                                 capture_output=True, timeout=350)
         self.assertEqual(result.returncode, 0, (result.stderr + result.stdout).decode(errors='replace'))
         if OPTIONS.file_manager or OPTIONS.file_manager_only:
+            report = json.loads(result.stdout)
+            self.assertEqual([entry['width'] for entry in report['fileManager']['bulk']], [320, 390])
+            for entry in report['fileManager']['bulk']:
+                job_id = entry['id']
+                worker = subprocess.run([transfer.PHP, str(ROOT / 'worker.php'), '--file-operations-only',
+                                         '--operation=' + job_id, '--steps=100', '--budget=60'],
+                                        cwd=ROOT, env=self.h.env, capture_output=True, timeout=66)
+                self.assertEqual(worker.returncode, 0, (worker.stderr + worker.stdout).decode(errors='replace'))
+                bulk = self.h.downloads / f'bulk-touch-{entry["width"]}'
+                moved = [0, *range(24, 32)]
+                expected = {f'entry-{index:02}.srt': f'page fixture {index}'.encode() for index in moved}
+                self.assertEqual({path.name: path.read_bytes() for path in (bulk / 'sink').iterdir()}, expected)
+                self.assertEqual(len([path for path in bulk.iterdir() if path.is_file()]), 32 - len(expected))
             for width in (320, 390):
                 folder = self.h.downloads / f'work-{width}'
                 self.assertEqual((folder / 'renamed.srt').read_bytes(), b'local-alpha')
@@ -483,6 +497,7 @@ if __name__ == '__main__':
     parser.add_argument('--tools-only', action='store_true')
     parser.add_argument('--tool-metrics', action='store_true')
     parser.add_argument('--quality-metrics', action='store_true')
+    parser.add_argument('--layout-trace', action='store_true')
     parser.add_argument('--benchmark', action='store_true')
     parser.add_argument('--scratch', default=tempfile.gettempdir())
     parser.add_argument('--brand', type=int, choices=range(len(BRANDS)), default=0)

@@ -7,7 +7,7 @@ require_once __DIR__ . '/lib/Operations.php';
 require_once dirname(__DIR__) . '/lib/TransferConsole.php';
 
 const QUEUE_TYPES = [
-    'copy'=>'کپی', 'move'=>'انتقال', 'trash'=>'انتقال به سطل زباله',
+    'bulk'=>'fm.batchTitle', 'copy'=>'کپی', 'move'=>'انتقال', 'trash'=>'انتقال به سطل زباله',
     'restore'=>'بازیابی از سطل زباله', 'purge'=>'حذف دائمی',
     'media-rename'=>'تغییر نام گروهی', 'media-undo'=>'بازگردانی مسیر', 'media-hash'=>'SHA-256',
     'media-storage'=>'تحلیل فضا', 'media-duplicates'=>'فایل‌های تکراری', 'media-zip'=>'ساخت ZIP',
@@ -18,7 +18,7 @@ const QUEUE_STATES = [
     'verifying'=>'در حال راستی‌آزمایی', 'finalizing'=>'در حال پایان دادن', 'retry_wait'=>'در انتظار تلاش مجدد',
     'paused'=>'مکث‌شده', 'interrupted'=>'متوقف‌شده', 'completed'=>'تکمیل‌شده',
     'partially_completed'=>'تکمیل جزئی', 'failed'=>'ناموفق', 'recovery_required'=>'نیازمند بازیابی',
-    'cancelled'=>'لغوشده',
+    'cancelled'=>'لغوشده', 'skipped'=>'fm.batchSkipped', 'processing'=>'در حال اجرا',
 ];
 const QUEUE_PHASES = [
     'prepare'=>'آماده‌سازی', 'inventory'=>'فهرست‌برداری', 'scan_move'=>'فهرست‌برداری', 'transfer'=>'انتقال و راستی‌آزمایی داده',
@@ -467,7 +467,7 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
         <dl class="transfer-phase">
             <dt><?= th('مرحلهٔ فعلی') ?></dt><dd><?= th(QUEUE_PHASES[$phase] ?? 'نامشخص') ?></dd>
         </dl>
-        <?php if ($pending === 'cancel' && $state !== 'cancelled'): ?><p class="transfer-quiet"><?= th('transfer.cancelPending') ?></p>
+        <?php if ($pending === 'cancel' && $state !== 'cancelled'): ?><p class="transfer-quiet"><?= th($job['type'] === 'bulk' ? 'fm.batchCancelPending' : 'transfer.cancelPending') ?></p>
         <?php elseif ($pending === 'pause'): ?><p class="transfer-quiet"><?= th('transfer.pausePending') ?></p>
         <?php elseif ($pending === 'unknown'): ?><p class="transfer-quiet"><?= th('transfer.stale') ?></p><?php endif; ?>
         <dl class="queue-metrics queue-paths">
@@ -548,20 +548,67 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
                 <p><a href="library.php?<?= e(buildQuery(['undo' => $id])) ?>"><?= th('بررسی بازگردانی انتقال') ?></a></p>
             <?php endif; ?>
         </details>
+        <?php $batch = $detailed && $job['type'] === 'bulk' ? fmQueueBatch($id) : null; ?>
         <div class="transfer-controls">
             <?php if ($canStep): ?>
                 <?php fmQueueControl('step', t('اجرای یک نوبت'), $csrf, $id); ?>
-                <?php if ($pending === null): ?><?php fmQueueControl('pause', t('مکث'), $csrf, $id); ?><?php endif; ?>
+                <?php if ($pending === null && $job['type'] !== 'bulk'): ?><?php fmQueueControl('pause', t('مکث'), $csrf, $id); ?><?php endif; ?>
                 <?php if ($state === 'retry_wait'): ?><?php fmQueueControl('retry', t('تلاش مجدد'), $csrf, $id); ?><?php endif; ?>
             <?php elseif ($state === 'paused'): ?>
                 <?php fmQueueControl('resume', t('ادامه'), $csrf, $id); ?>
             <?php elseif ($state === 'recovery_required'): ?>
                 <?php fmQueueControl('recover', t('بررسی بازیابی'), $csrf, $id); ?>
             <?php endif; ?>
-            <?php if ($canCancel): ?><?php fmQueueControl('cancel', t('لغو'), $csrf, $id, $source ?? $title); ?><?php endif; ?>
+            <?php if ($batch !== null && $batch['can_retry'] && in_array($state, ['failed','partially_completed'], true)): ?>
+                <?php fmQueueControl('retry', t('fm.batchRetry'), $csrf, $id); ?>
+            <?php endif; ?>
+            <?php if ($canCancel): ?><?php fmQueueControl('cancel', t($job['type'] === 'bulk' ? 'fm.batchCancel' : 'لغو'), $csrf, $id, $source ?? $title); ?><?php endif; ?>
         </div>
     </article>
     <?php
+}
+
+function fmQueueBatch(string $id): ?array
+{
+    $input = request_string($_GET, 'batch_page');
+    $page = preg_match('/\A[0-9]{1,3}\z/D', $input) === 1 ? max(1, (int)$input) : 1;
+    try {
+        $batch = FileOperationQueue::batchResults($id, $page);
+    } catch (JobError $failure) {
+        ?><p class="queue-error"><?= th($failure->getMessage()) ?></p><?php
+        return null;
+    }
+    ?>
+    <section aria-label="<?= th('fm.batchResults') ?>">
+        <h3><?= th('fm.batchResults') ?></h3>
+        <dl class="queue-metrics queue-paths">
+            <div><dt><?= th('fm.batchTotal') ?></dt><dd><?= I18n::number(array_sum($batch['counts'])) ?></dd></div>
+            <?php if ($batch['kind'] !== 'trash'): ?>
+                <div><dt><?= th('مقصد') ?></dt><dd><bdi><?= e($batch['target'] === '' ? '/' : $batch['target']) ?></bdi></dd></div>
+            <?php endif; ?>
+            <?php foreach ($batch['counts'] as $state => $count): ?>
+                <div><dt><?= e(fmQueueState($state)) ?></dt><dd><?= I18n::number($count) ?></dd></div>
+            <?php endforeach; ?>
+        </dl>
+        <ul class="queue-paths">
+            <?php foreach ($batch['rows'] as $row): ?>
+                <li><bdi><?= e($row['source']) ?></bdi> · <?= e(fmQueueState($row['state'])) ?>
+                    <?php if (is_string($row['destination'])): ?><div><bdi><?= e($row['destination']) ?></bdi></div><?php endif; ?>
+                    <?php if (is_string($row['reason'])): ?><small><bdi><?= e($row['reason']) ?></bdi></small><?php endif; ?>
+                    <?php if (isset($row['child']) && in_array($row['state'], ['processing','recovery_required'], true)): ?>
+                        <a href="<?= e(fmQueueUrl(['job'=>$row['child']])) ?>"><?= th('وضعیت عملیات') ?></a>
+                    <?php endif; ?>
+                </li>
+            <?php endforeach; ?>
+        </ul>
+        <nav class="transfer-controls" aria-label="<?= th('صفحه‌بندی') ?>">
+            <?php if ($batch['page'] > 1): ?><a href="<?= e(fmQueueUrl(['job'=>$id,'batch_page'=>$batch['page']-1])) ?>"><?= th('قبلی') ?></a><?php endif; ?>
+            <span><?= I18n::number($batch['page']) ?> / <?= I18n::number($batch['pages']) ?></span>
+            <?php if ($batch['page'] < $batch['pages']): ?><a href="<?= e(fmQueueUrl(['job'=>$id,'batch_page'=>$batch['page']+1])) ?>"><?= th('بعدی') ?></a><?php endif; ?>
+        </nav>
+    </section>
+    <?php
+    return $batch;
 }
 
 function fmQueueExports(string $id): void

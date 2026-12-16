@@ -355,6 +355,7 @@ final class FileOperationRunner
             throw FileOperationStore::error();
         }
         $this->tree(function () use ($planned, $payload, $target, $directoryPublisher, $streamed): void {
+            $this->confirmBatchParent();
             if ($streamed && !FileOperationStore::exists($target) && !FileManagerState::matches(
                 self::targetParent($this->job['destination'], true, false), $this->detail['target_parent'])) {
                 throw self::conflict('fm_target_volume', 'هویت والد مقصد تغییر کرده است.');
@@ -371,6 +372,7 @@ final class FileOperationRunner
                 $this->assertPublicSource();
                 $this->confirmSourceRoot($streamed);
                 $this->point('before_publish');
+                $this->confirmBatchParent();
                 self::confirm($payload, $planned);
                 $this->assertPublicSource();
                 $this->confirmSourceRoot($streamed);
@@ -404,6 +406,14 @@ final class FileOperationRunner
             $this->phase('published');
         });
         return true;
+    }
+
+    private function confirmBatchParent(): void
+    {
+        if (isset($this->detail['batch_target']) && !FileManagerState::matches(
+            managerEntry(getParentRelativePath($this->job['destination'])), $this->detail['batch_target'])) {
+            throw self::conflict('fm_parent_changed', t('fm.batchTargetChanged'));
+        }
     }
 
     private function confirmSourceRoot(bool $streamed): void

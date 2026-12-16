@@ -192,14 +192,68 @@ async function main() {
             watch('layout-shift', list => {
                 for (const e of list.getEntries()) if (!e.hadRecentInput) {
                     hffBrowser.cls+=e.value;
-                    hffBrowser.shifts.push(e.sources.map(s=>s.node?.id || s.node?.nodeName || 'unknown'));
+                    hffBrowser.shifts.push({value:e.value, at:e.startTime, sources:e.sources.map(s=>({
+                        node:s.node?.id || s.node?.nodeName || 'unknown',
+                        className:s.node?.getAttribute?.('class') || '',
+                        previous:s.previousRect.toJSON(), current:s.currentRect.toJSON(),
+                    }))});
                 }
             });
             requestAnimationFrame(() => {hffBrowser.paint={theme:document.documentElement.dataset.theme,scheme:getComputedStyle(document.documentElement).colorScheme};});
+            if (location.pathname.endsWith('/downloadFileManager.php')) {
+                const timeline = hffBrowser.timeline = [];
+                let previous = '';
+                const rectangle = selector => {
+                    const r = document.querySelector(selector)?.getBoundingClientRect();
+                    return r ? [r.x,r.y,r.width,r.height] : null;
+                };
+                function frame(now) {
+                    const sample = {
+                        width:innerWidth, client:document.documentElement.clientWidth, scroll:[scrollX,scrollY],
+                        view:[visualViewport.width,visualViewport.height,visualViewport.scale],
+                        shell:rectangle('.hff-top'), body:rectangle('.fm-browser'), tools:rectangle('.fm-browser .more-tools'),
+                        status:rectangle('#view-status'), active:document.activeElement?.id || document.activeElement?.tagName,
+                        rail:document.documentElement.dataset.rail,
+                    };
+                    const key = JSON.stringify(sample);
+                    if (key !== previous && timeline.length < 24) timeline.push({at:now, ...sample});
+                    previous = key;
+                    if (now < 3000 && timeline.length < 24) requestAnimationFrame(frame);
+                }
+                requestAnimationFrame(frame);
+            }
         `});
         await viewport(1440, 960);
         await call('Page.navigate', {url: new URL('dashboard.php', base).href});
         await waitPage('login.php', '.login-form');
+        if (feature === 'layout-trace') {
+            await signIn(fixture.password);
+            await waitPage('dashboard.php','.hff-overview');
+            const route = 'downloadFileManager/downloadFileManager.php';
+            await navigate(route);
+            await language('fa',route);
+            await preference('theme','system');
+            await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
+            await call('Network.setCacheDisabled',{cacheDisabled:true});
+            for (const width of [390,1440]) {
+                for (const scenario of ['new-navigation','same-url','scrolled-reload']) {
+                    await viewport(320,740);
+                    await evaluate('document.documentElement.style.fontSize="200%"');
+                    await evaluate('document.documentElement.style.removeProperty("font-size")');
+                    if (scenario === 'scrolled-reload') await evaluate('scrollTo(0,215)');
+                    await viewport(width,850);
+                    const before = await evaluate('({scroll:[scrollX,scrollY],url:location.search})');
+                    await navigate(route + (scenario === 'new-navigation' ? '?hff_trace=' + width : before.url));
+                    await eventually(() => evaluate('hffBrowser.lcp > 0'),'Layout trace paint');
+                    await delay(500);
+                    report.performance.push({width, scenario, before, ...await evaluate(
+                        '({cls:hffBrowser.cls, shifts:hffBrowser.shifts, timeline:hffBrowser.timeline, resources:' +
+                        'performance.getEntriesByType("resource").map(r=>[new URL(r.name).pathname,r.responseEnd])})')});
+                }
+            }
+            await finish();
+            return;
+        }
         if (feature === 'quality-metrics') {
             const measureQuality = require('./performance_browser.cjs');
             report.performance = await measureQuality({call,evaluate,navigate,viewport,capture,eventually,waitPage,signIn}, fixture);

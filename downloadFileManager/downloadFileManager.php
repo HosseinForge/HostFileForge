@@ -179,7 +179,7 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
                 <?php renderFileFilters($currentPath,$options); ?>
                 <p id="clipboard-status" class="fm-feedback" role="status" hidden></p>
                 <p id="fm-file-clipboard" class="fm-feedback" role="status" hidden></p>
-                <div id="fm-selection" data-batch-limit="<?= FileManagerBatch::MAX_ITEMS ?>" hidden>
+                <div id="fm-selection" data-batch-limit="<?= FileOperationBatch::MAX_ITEMS ?>" data-direct-limit="<?= FileManagerBatch::MAX_ITEMS ?>" hidden>
                     <p id="selection-status" role="status"></p>
                     <div class="fm-controls">
                         <button type="button" data-command="copy" data-selection data-batch><?= th('کپی') ?></button>

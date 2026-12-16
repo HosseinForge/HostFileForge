@@ -34,6 +34,23 @@ function probeDirectoryPublication(string $fixture): array
         'content' => $published ? file_get_contents($target . '/sentinel') : null, 'source_exists' => is_dir($source)];
 }
 
+function fixtureBatch(string $kind, string $folder, string $target, string $request): array
+{
+    define('DOWNLOAD_DIR', StorageInitializer::ensureRole('download'));
+    require_once dirname(__DIR__) . '/downloadFileManager/lib/functions.php';
+    require_once dirname(__DIR__) . '/downloadFileManager/lib/Operations.php';
+    $items = [];
+    foreach (new FilesystemIterator(fullPathFromRelative($folder), FilesystemIterator::SKIP_DOTS) as $entry) {
+        $leaf = $entry->getFilename();
+        $path = $folder . '/' . $leaf;
+        $actual = managerEntry($path);
+        $items[] = ['path'=>$path, 'guard'=>managerGuard($path, FileManagerState::identity($actual), 'fixture'),
+            'destination'=>$kind === 'trash' ? null : $target . '/' . $leaf];
+    }
+    usort($items, static fn(array $a, array $b): int => strcmp($a['path'], $b['path']));
+    return FileOperationQueue::enqueueBatch($kind, $items, $target, 'fixture', $request);
+}
+
 try {
     $action = $argv[2];
     $seconds = (float)($argv[4] ?? 4);
@@ -72,6 +89,8 @@ try {
     $result = match ($action) {
         'enqueue' => FileOperationQueue::enqueue($argv[3], ($argv[4] ?? '') ?: null,
             ($argv[5] ?? '') ?: null, '', '', ($argv[6] ?? '') ?: null, ($argv[7] ?? '') ?: null),
+        'enqueue-batch' => fixtureBatch($argv[3], $argv[4], $argv[5], $argv[6]),
+        'batch-results' => FileOperationQueue::batchResults($argv[3], (int)$argv[4]),
         'merge-preview' => FileOperationQueue::preview($argv[3], $argv[4], $argv[5], $argv[6], 'fixture'),
         'merge-enqueue' => FileOperationQueue::enqueue($argv[3], $argv[4], $argv[5], csrf: 'fixture',
             conflictPolicy: $argv[6], previewToken: $argv[7]),

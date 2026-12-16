@@ -14,7 +14,8 @@ final class FileOperationQueue
 
     public static function enqueue(string $kind, ?string $source, ?string $destination, string $guard = '',
         string $csrf = '', ?string $trashId = null, ?string $requestId = null, bool $expiredOnly = false,
-        ?array $expectedSnapshot = null, string $conflictPolicy = 'abort', string $previewToken = ''): array
+        ?array $expectedSnapshot = null, string $conflictPolicy = 'abort', string $previewToken = '',
+        ?string $batchParent = null, ?array $expectedTarget = null): array
     {
         DirectoryMergePlan::requirePolicy($kind, $conflictPolicy);
         $fromPublic = in_array($kind, ['copy', 'move', 'trash'], true);
@@ -71,7 +72,10 @@ final class FileOperationQueue
                 throw new JobError('fm_recovery_required', 'ابتدا ژورنال عملیات مستقیم را بررسی کنید.', 409);
             }
             $headers = FileOperationStore::headers($root);
-            $trash = $trashId === null ? null : self::requireTrash($headers, $trashId);
+            $trash = $trashId === null ? null : self::requireTrash($root, $headers, $trashId);
+            if ($batchParent !== null && ($headers[$batchParent]['type'] ?? null) !== 'bulk') {
+                throw FileOperationStore::error();
+            }
             if ($expiredOnly) {
                 $days = FileOperationStore::retention($root);
                 if ($kind !== 'purge' || $days === 0 || $trash['finished'] > time() - 86400 * $days) {
@@ -81,7 +85,8 @@ final class FileOperationQueue
             if ($kind === 'restore' && $destination === null) {
                 $destination = $trash['source'];
             }
-            self::checkReservations($headers, [$source, $destination], $trashId);
+            self::checkReservations($root, $batchParent === null ? $headers : array_diff_key($headers, [$batchParent=>true]),
+                [$source, $destination], $trashId);
             Uploads::assertAvailable(...array_values(array_filter([$source, $destination], 'is_string')));
             if ($source !== null && $destination !== null && FileManagerState::overlap($source, $destination)) {
                 throw new JobError('fm_overlap', 'مبدأ و مقصد روی یک شاخه تداخل دارند.', 409);
@@ -118,12 +123,16 @@ final class FileOperationQueue
             }
             $extra = $merge['rows'][0]['alternate'] ?? null;
             if ($extra !== null) {
-                self::checkReservations($headers, [$extra]);
+                self::checkReservations($root, $headers, [$extra]);
                 Uploads::assertAvailable($extra);
             }
             $targetParent = $destination !== null
                 ? FileOperationRunner::targetParent($destination, $directory, false, $merge !== null)
                 : FileOperationRunner::named($root . '/trash');
+            if ($expectedTarget !== null && ($destination === null
+                || !FileManagerState::matches(managerEntry(getParentRelativePath($destination)), $expectedTarget))) {
+                throw new JobError('fm_parent_changed', t('fm.batchTargetChanged'), 409);
+            }
             $cross = $entry['dev'] !== $targetParent['dev'];
             $transfer = $kind === 'copy' || ($cross && $kind !== 'purge');
             if ($cross && ($directory || $merge !== null)) {
@@ -157,6 +166,11 @@ final class FileOperationQueue
             if ($kind === 'restore') {
                 $history = FileOperationStore::detail($root, $trashId)['history'];
             }
+            if ($batchParent !== null && $kind === 'trash') {
+                $outstanding = count(array_filter($headers, static fn(array $header): bool =>
+                    isset($header['batch_parent']) && $header['type'] === 'trash'));
+                FileOperationStore::requireBatchTrashRoom($root, $outstanding);
+            }
             self::makeRoom($root, $headers, $trashId !== null);
             $now = time();
             $header = ['version' => 1, 'id' => $id, 'type' => $kind, 'source' => $source, 'destination' => $destination,
@@ -164,6 +178,9 @@ final class FileOperationQueue
                 'directory' => $directory, 'created' => $now, 'updated' => $now, 'attempts' => 0,
                 'total_bytes' => $directory ? null : $entry['size'], 'total_files' => $directory ? null : 1,
                 'reason' => null, 'committed_bytes' => 0, 'verified_bytes' => 0];
+            if ($batchParent !== null) {
+                $header['batch_parent'] = $batchParent;
+            }
             if ($trash !== null) {
                 $header['trash_source'] = $trash['source'];
             }
@@ -173,6 +190,9 @@ final class FileOperationQueue
             $detail = ['version' => 1, 'id' => $id, 'initial_identity' => $identity, 'initial_ctime' => $entry['ctime'],
                 'copy_payload' => $transfer, 'target_device' => $targetParent['dev'], 'history' => $history,
                 'alternate_stage' => $alternate, 'stage_base_identity' => $stageEntry === null ? null : FileManagerState::identity($stageEntry)];
+            if ($expectedTarget !== null) {
+                $detail['batch_target'] = $expectedTarget;
+            }
             if (isset($publisher)) {
                 $detail['directory_mode'] = $publisher->mode();
             }
@@ -239,6 +259,40 @@ final class FileOperationQueue
         return self::publicJob($existing);
     }
 
+    public static function enqueueBatch(string $kind, array $items, string $target, string $csrf, string $requestId): array
+    {
+        if (!in_array($kind, ['copy','move','trash'], true) || !preg_match('/\A[a-f0-9]{32}\z/D', $requestId)
+            || $items === [] || count($items) > FileOperationBatch::MAX_ITEMS) {
+            throw new JobError('fm_batch', t('نوع عملیات گروهی معتبر نیست.'), 422);
+        }
+        self::runtime();
+        $tree = LockManager::require('download-tree');
+        try {
+            return self::publicJob(FileOperationBatch::submit($kind, $items, $target, $csrf, $requestId));
+        } finally {
+            LockManager::release($tree);
+        }
+    }
+
+    /** Called under download-tree immediately before publishing a parent header. */
+    public static function admitBatch(string $root): void
+    {
+        $headers = FileOperationStore::headers($root);
+        FileOperationBatch::requireRunnerCapacity($headers);
+        self::makeRoom($root, $headers, false);
+    }
+
+    public static function batchResults(string $id, int $page): array
+    {
+        self::runtime();
+        $root = FileOperationStore::root();
+        $header = $root === null ? null : FileOperationStore::header($root, $id);
+        if ($header === null || $header['type'] !== 'bulk') {
+            throw new JobError('fm_operation_missing', t('عملیات پیدا نشد.'), 404);
+        }
+        return FileOperationBatch::results($root, $id, $page);
+    }
+
     public static function enqueueMedia(string $kind, array $task, array $paths, string $requestId): array
     {
         if (!in_array($kind, MediaLibraryJobs::TYPES, true) || !preg_match('/\A[a-f0-9]{32}\z/D', $requestId)
@@ -259,7 +313,7 @@ final class FileOperationQueue
             if ($paths !== [] && FileManagerState::pending() !== null) {
                 throw new JobError('fm_recovery_required', 'ابتدا عملیات مستقیم در انتظار بازیابی را بررسی کنید.', 409);
             }
-            self::checkReservations($headers, $paths);
+            self::checkReservations($root, $headers, $paths);
             Uploads::assertAvailable(...$paths);
             if ($paths !== []) {
                 $operations = new FileManagerOperations(new ProgressManager());
@@ -306,11 +360,11 @@ final class FileOperationQueue
             if ($owner !== null) {
                 unset($headers[$owner]);
             }
-            self::checkReservations($headers, $paths);
+            self::checkReservations($root, $headers, $paths);
         }
     }
 
-    private static function checkReservations(array $headers, array $paths, ?string $trashId = null): void
+    private static function checkReservations(string $root, array $headers, array $paths, ?string $trashId = null): void
     {
         foreach ($headers as $header) {
             if (self::terminal($header)) {
@@ -319,7 +373,12 @@ final class FileOperationQueue
             if ($trashId !== null && $header['trash_id'] === $trashId) {
                 throw new JobError('fm_trash_busy', 'این عضو سطل زباله به عملیات فعالی اختصاص دارد.', 409);
             }
-            foreach ($header['paths'] ?? [$header['source'], $header['destination']] as $reserved) {
+            if ($header['type'] === 'bulk') {
+                self::runtime();
+            }
+            $reservedPaths = $header['type'] === 'bulk' ? FileOperationBatch::reservedPaths($root, $header['id'])
+                : ($header['paths'] ?? [$header['source'], $header['destination']]);
+            foreach ($reservedPaths as $reserved) {
                 foreach ($paths as $path) {
                     if ($path !== null && $reserved !== null && FileManagerState::overlap($path, $reserved)) {
                         throw new JobError('destination_busy', 'مسیر با رزرو یک عملیات فایل تداخل دارد.', 409);
@@ -343,7 +402,7 @@ final class FileOperationQueue
         foreach ($headers as $header) {
             if (!self::terminal($header)) {
                 $active++;
-            } elseif (!isset($inUse[$header['id']])
+            } elseif (!isset($header['batch_parent']) && !isset($inUse[$header['id']])
                 && ($header['type'] !== 'trash' || $header['state'] !== 'completed' || isset($header['consumed_by']))
                 && $header['updated'] < time() - 86400) {
                 $prunable[] = $header;
@@ -366,9 +425,9 @@ final class FileOperationQueue
         FileOperationStore::prune($root, $prunable[0]['id']);
     }
 
-    private static function requireTrash(array $headers, string $id): array
+    private static function requireTrash(string $root, array $headers, string $id): array
     {
-        $trash = $headers[FileOperationStore::id($id)] ?? null;
+        $trash = $headers[FileOperationStore::id($id)] ?? FileOperationStore::header($root, $id);
         if ($trash === null || $trash['type'] !== 'trash' || $trash['state'] !== 'completed'
             || isset($trash['consumed_by']) || !isset($trash['published_identity'])) {
             throw new JobError('fm_trash_missing', 'عضو قابل دسترس سطل زباله پیدا نشد.', 404);
@@ -394,7 +453,7 @@ final class FileOperationQueue
             }
         }
         $trash = [];
-        foreach ($includeTrash ? $headers : [] as $h) {
+        foreach ($includeTrash ? ($headers + FileOperationStore::batchTrash($root)) : [] as $h) {
             if ($h['type'] !== 'trash' || $h['state'] !== 'completed' || isset($h['consumed_by'])) {
                 continue;
             }
@@ -472,16 +531,18 @@ final class FileOperationQueue
         }
     }
 
-    public static function control(string $id, string $command): array
+    public static function control(string $id, string $command, ?string $heldParent = null): array
     {
         FileOperationStore::id($id);
-        $lock = LockManager::acquire(self::jobLock($id));
-        if ($lock === null && in_array($command, ['pause', 'cancel'], true)) {
+        $covered = $heldParent !== null && self::jobLock($heldParent) === self::jobLock($id);
+        $lock = $covered ? null : LockManager::acquire(self::jobLock($id));
+        if (!$covered && $lock === null && in_array($command, ['pause', 'cancel'], true)) {
             $control = LockManager::require(self::jobLock($id, true));
             try {
                 $root = FileOperationStore::root();
                 $h = $root === null ? null : FileOperationStore::header($root, $id);
-                if ($h === null || !in_array($h['state'], ['queued', 'running', 'retry_wait'], true)) {
+                if ($h === null || !in_array($h['state'], ['queued', 'running', 'retry_wait'], true)
+                    || ($h['type'] === 'bulk' && $command === 'pause')) {
                     throw new JobError('fm_operation_transition', 'این فرمان در وضعیت فعلی مجاز نیست.', 409);
                 }
                 if ($command === 'cancel' && !in_array($h['phase'], ['prepare', 'inventory', 'scan_move', 'transfer', 'ready', 'merge'], true)) {
@@ -494,14 +555,23 @@ final class FileOperationQueue
                 LockManager::release($control);
             }
         }
-        if ($lock === null) {
+        if (!$covered && $lock === null) {
             throw new JobError('busy', 'گام فعال را پس از ثبت نقطهٔ ادامه دوباره بررسی کنید.', 409);
         }
         try {
             $root = FileOperationStore::root();
             $h = $root === null ? null : FileOperationStore::header($root, $id);
-            if ($h === null) {
+            if ($h === null || ($covered && ($h['batch_parent'] ?? null) !== $heldParent)) {
                 throw new JobError('fm_operation_missing', 'عملیات پیدا نشد.', 404);
+            }
+            if ($h['type'] === 'bulk') {
+                self::runtime();
+                $tree = LockManager::require('download-tree');
+                try {
+                    return self::publicJob(FileOperationBatch::control($root, $h, $command, FileOperationStore::headers($root)));
+                } finally {
+                    LockManager::release($tree);
+                }
             }
             $state = match ($command) {
                 'pause' => in_array($h['state'], ['queued', 'running', 'retry_wait', 'paused'], true) ? 'paused' : null,
@@ -591,6 +661,9 @@ final class FileOperationQueue
                         if (microtime(true) >= $deadline) {
                             return null;
                         }
+                        if ($header['type'] === 'bulk') {
+                            return self::publicJob(FileOperationBatch::run($root, $header, $deadline, $fault));
+                        }
                         if (in_array($header['type'], MediaLibraryJobs::TYPES, true)) {
                             return self::publicJob(MediaLibraryJobs::run($root, $header, $deadline, $fault));
                         }
@@ -621,7 +694,7 @@ final class FileOperationQueue
     {
         $public = array_intersect_key($h, array_flip(array_merge(self::PUBLIC_METRICS, ['id', 'type', 'source',
             'destination', 'state', 'phase', 'reason', 'attempts', 'trash_id', 'trash_source', 'directory', 'cancel_requested',
-            'recovery_history', 'successful_items', 'failed_items', 'auto_purge', 'conflict_policy'])));
+            'recovery_history', 'successful_items', 'failed_items', 'auto_purge', 'conflict_policy', 'batch_kind'])));
         foreach (['created', 'updated', 'started', 'finished', 'heartbeat', 'retry_at'] as $name) {
             $public[$name === 'retry_at' ? $name : $name . '_at'] = self::iso($h[$name] ?? null);
         }

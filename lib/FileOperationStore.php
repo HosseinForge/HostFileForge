@@ -6,6 +6,7 @@ final class FileOperationStore
 {
     public const ACTIVE_LIMIT = 32;
     public const HISTORY_LIMIT = 160;
+    private const RETAINED_BATCH_TRASH_LIMIT = 1000;
     private const DETAIL_LIMIT = 8388608;
     private const HEADER_LIMIT = 16384;
 
@@ -98,18 +99,26 @@ final class FileOperationStore
 
     public static function header(string $root, string $id): ?array
     {
-        $header = self::read($root . '/jobs/' . self::id($id) . '.job', self::HEADER_LIMIT);
+        $id = self::id($id);
+        $header = self::read($root . '/jobs/' . $id . '.job', self::HEADER_LIMIT);
+        if ($header === null && self::retainedPath($root, $id, 'job') !== null) {
+            $header = self::read($root . '/batch-trash/' . $id . '.job', self::HEADER_LIMIT);
+        }
         if ($header === null) {
             return null;
         }
         if (($header['version'] ?? null) !== 1 || ($header['id'] ?? null) !== $id
-            || !in_array($header['type'] ?? null, [...['copy', 'move', 'trash', 'restore', 'purge'], ...MediaLibraryJobs::TYPES], true)
+            || !in_array($header['type'] ?? null, [...['copy', 'move', 'trash', 'restore', 'purge', 'bulk'], ...MediaLibraryJobs::TYPES], true)
             || !in_array($header['state'] ?? null, ['queued', 'running', 'paused', 'retry_wait', 'recovery_required',
                 'completed', 'partially_completed', 'failed', 'cancelled'], true)
             || !in_array($header['phase'] ?? null, ['prepare', 'inventory', 'transfer', 'ready', 'publishing',
                 'published', 'removing_source', 'history', 'cleanup', 'purging', 'merge', 'scan_move', 'done'], true)
             || (isset($header['conflict_policy']) && (!in_array($header['conflict_policy'], DirectoryMergePlan::POLICIES, true)
                 || !in_array($header['type'], ['copy', 'move'], true)))
+            || (isset($header['batch_parent']) && (!is_string($header['batch_parent'])
+                || self::id($header['batch_parent']) !== $header['batch_parent']
+                || !in_array($header['type'], ['copy','move','trash'], true)))
+            || ($header['type'] === 'bulk' && !in_array($header['batch_kind'] ?? null, ['copy','move','trash'], true))
             || !isset($header['created'], $header['updated'], $header['attempts'], $header['fingerprint'])
             || !array_key_exists('source', $header) || !array_key_exists('destination', $header)
             || !array_key_exists('trash_id', $header)) {
@@ -156,7 +165,11 @@ final class FileOperationStore
 
     public static function detail(string $root, string $id): array
     {
-        $detail = self::read($root . '/jobs/' . self::id($id) . '.data', self::DETAIL_LIMIT);
+        $id = self::id($id);
+        $detail = self::read($root . '/jobs/' . $id . '.data', self::DETAIL_LIMIT);
+        if ($detail === null && self::retainedPath($root, $id, 'data') !== null) {
+            $detail = self::read($root . '/batch-trash/' . $id . '.data', self::DETAIL_LIMIT);
+        }
         if (($detail['version'] ?? null) !== 1 || ($detail['id'] ?? null) !== $id
             || !self::identityList($detail['initial_identity'] ?? null, 5) || !is_int($detail['initial_ctime'] ?? null)
             || !is_bool($detail['copy_payload'] ?? null) || !is_bool($detail['alternate_stage'] ?? null)
@@ -165,6 +178,7 @@ final class FileOperationStore
                 || !self::identityList($detail['target_parent'] ?? null, 5)
                 || (isset($detail['move_inventory']) && !is_array($detail['move_inventory']))
                 || (isset($detail['move_validation']) && !is_array($detail['move_validation']))))
+            || (isset($detail['batch_target']) && !self::identityList($detail['batch_target'], 5))
             || !is_int($detail['target_device'] ?? null) || !is_array($detail['history'] ?? null)
             || (isset($detail['directory_mode']) && !in_array($detail['directory_mode'], ['standard', 'strict'], true))
             || !array_is_list($detail['history']) || count($detail['history']) > 120
@@ -219,7 +233,10 @@ final class FileOperationStore
 
     public static function saveHeader(string $root, array $header): void
     {
-        self::write($root . '/jobs/' . self::id($header['id']) . '.job', $header, self::HEADER_LIMIT);
+        $id = self::id($header['id']);
+        $path = isset($header['batch_parent']) && $header['type'] === 'trash'
+            ? self::retainedPath($root, $id, 'job') : null;
+        self::write($path ?? $root . '/jobs/' . $id . '.job', $header, self::HEADER_LIMIT);
     }
 
     public static function saveDetail(string $root, array $detail): void
@@ -273,6 +290,102 @@ final class FileOperationStore
             }
         }
         ProgressManager::syncDirectory($root . '/jobs');
+    }
+
+    private static function retainedPath(string $root, string $id, string $suffix): ?string
+    {
+        $path = $root . '/batch-trash/' . self::id($id) . '.' . $suffix;
+        if (!self::exists(dirname($path))) {
+            return null;
+        }
+        self::inspectPrivateDirectory(dirname($path));
+        return self::file($path) === null ? null : $path;
+    }
+
+    /** Retained Trash is outside the runnable queue and remains addressable by its original ID. */
+    public static function batchTrash(string $root): array
+    {
+        $directory = $root . '/batch-trash';
+        if (!self::exists($directory)) {
+            return [];
+        }
+        self::inspectPrivateDirectory($directory);
+        $trash = [];
+        $examined = 0;
+        foreach (new FilesystemIterator($directory, FilesystemIterator::SKIP_DOTS) as $entry) {
+            if (++$examined > 3 * self::RETAINED_BATCH_TRASH_LIMIT + 32) {
+                throw self::error();
+            }
+            if (preg_match('/\A([a-f0-9]{32})\.job\z/D', $entry->getFilename(), $matches) === 1) {
+                $header = self::read($entry->getPathname(), self::HEADER_LIMIT);
+                if ($header === null) {
+                    continue;
+                }
+                if (($header['type'] ?? null) !== 'trash' || ($header['state'] ?? null) !== 'completed'
+                    || !isset($header['batch_parent']) || ($header['id'] ?? null) !== $matches[1]) {
+                    throw self::error();
+                }
+                $trash[$matches[1]] = $header;
+            }
+        }
+        return $trash;
+    }
+
+    public static function requireBatchTrashRoom(string $root, int $outstanding): void
+    {
+        $directory = $root . '/batch-trash';
+        if (!self::exists($directory)) {
+            return;
+        }
+        self::inspectPrivateDirectory($directory);
+        $count = $examined = 0;
+        foreach (new FilesystemIterator($directory, FilesystemIterator::SKIP_DOTS) as $entry) {
+            if (++$examined > 3 * self::RETAINED_BATCH_TRASH_LIMIT + 32) {
+                throw self::error();
+            }
+            if (preg_match('/\A[a-f0-9]{32}\.job\z/D', $entry->getFilename()) === 1) {
+                $count++;
+            }
+        }
+        if ($count + $outstanding < self::RETAINED_BATCH_TRASH_LIMIT) {
+            return;
+        }
+        foreach (self::batchTrash($root) as $id => $header) {
+            $consumer = isset($header['consumed_by']) ? self::header($root, $header['consumed_by']) : null;
+            if (isset($header['consumed_by']) && ($consumer === null || FileOperationQueue::terminal($consumer))) {
+                foreach (['job.next','data','job'] as $suffix) {
+                    $path = self::retainedPath($root, $id, $suffix);
+                    if ($path !== null && !@unlink($path)) {
+                        throw self::error();
+                    }
+                }
+                return;
+            }
+        }
+        throw new JobError('fm_batch_trash_full', t('fm.batchTrashFull'), 429);
+    }
+
+    public static function retainBatchTrash(string $root, string $id): void
+    {
+        $id = self::id($id);
+        $directory = $root . '/batch-trash';
+        StorageInitializer::prepare($directory, 0700);
+        self::inspectPrivateDirectory($directory);
+        // Detail moves first. Readers may resolve it from either location until the header moves.
+        foreach (['data','job'] as $suffix) {
+            $source = $root . '/jobs/' . $id . '.' . $suffix;
+            $target = $directory . '/' . $id . '.' . $suffix;
+            $existing = self::file($target);
+            if ($existing === null) {
+                if (self::file($source) === null || !@rename($source, $target)
+                    || (PHP_OS_FAMILY !== 'Windows'
+                        && (!ProgressManager::syncDirectory($directory) || !ProgressManager::syncDirectory(dirname($source))))) {
+                    throw self::error();
+                }
+            } elseif (self::file($source) !== null) {
+                throw self::error();
+            }
+        }
     }
 
     public static function retention(string $root, ?int $days = null): int

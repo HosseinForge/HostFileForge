@@ -221,7 +221,7 @@ final class MediaInventory
         }
         $trash = 0;
         $staging = null;
-        foreach (FileOperationStore::headers($root) as $header) {
+        foreach (FileOperationStore::headers($root) + FileOperationStore::batchTrash($root) as $header) {
             if ($header['type'] === 'trash' && $header['state'] === 'completed' && !isset($header['consumed_by'])) {
                 $trash += $header['total_bytes'] ?? 0;
             }

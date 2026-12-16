@@ -39,6 +39,7 @@ require_once __DIR__ . '/lib/FileOperationStore.php';
 require_once __DIR__ . '/lib/FileOperationPayload.php';
 require_once __DIR__ . '/lib/FileOperationRunner.php';
 require_once __DIR__ . '/lib/FileOperationQueue.php';
+require_once __DIR__ . '/lib/FileOperationBatch.php';
 require_once __DIR__ . '/lib/UploadStore.php';
 require_once __DIR__ . '/lib/UploadTransfer.php';
 require_once __DIR__ . '/lib/Uploads.php';

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import tempfile
 import time
@@ -384,6 +385,64 @@ class Web(unittest.TestCase):
         self.assertEqual((self.h.downloads / 'target/entry-027.srt').read_bytes(), b'old')
         self.assertFalse((self.h.downloads / 'target/entry-000.srt').exists())
         self.assertEqual((source / 'entry-000.srt').read_bytes(), b'external revision')
+
+    def test_durable_batch_rejects_full_selection_before_mutation(self):
+        client, _, csrf = self.signed_in()
+        source = self.h.downloads / 'source'
+        first = source / 'first'
+        second = source / 'second'
+        destination = self.h.downloads / 'output'
+        first.mkdir(parents=True)
+        second.mkdir()
+        destination.mkdir()
+        (first / 'same.srt').write_bytes(b'first')
+        (second / 'same.srt').write_bytes(b'second')
+        (second / 'other.srt').write_bytes(b'other')
+
+        class Guards(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.values = {}
+
+            def handle_starttag(self, tag, attrs):
+                row = dict(attrs)
+                if tag == 'tr' and 'data-guard' in row:
+                    self.values[row['data-path']] = {'path': row['data-path'], 'guard': row['data-guard']}
+
+        visible = Guards()
+        for folder in ('source', 'source/first', 'source/second'):
+            view = urllib.parse.urlencode({'path':folder, 'view':'listing'})
+            with self.request(client, MANAGER + 'downloadFileManager.php?' + view) as response:
+                visible.feed(json.load(response)['html'])
+
+        def submit(paths, **overrides):
+            options = {'items':json.dumps([visible.values[path] for path in paths]), 'durable_batch':'1',
+                       'target_path':'output', 'run_mode':'background', 'request_id':secrets.token_hex(16)}
+            return self.post(client, csrf, 'bulk_copy', **(options | overrides))
+
+        a = 'source/first/same.srt'
+        b = 'source/second/same.srt'
+        c = 'source/second/other.srt'
+        cases = [
+            ([a,a], {}, 'fm_batch_destination'),
+            ([a,b], {}, 'fm_batch_destination'),
+            (['source/first', a], {}, 'fm_overlap'),
+            ([a,c], {'conflict_policy':'merge_overwrite'}, 'fm_conflict_policy'),
+        ]
+        for paths, overrides, expected in cases:
+            with self.subTest(expected=expected, paths=paths):
+                status, result = submit(paths, **overrides)
+                self.assertIn(status, (409, 422))
+                self.assertEqual(result['reason'], expected)
+        (destination / 'other.srt').write_bytes(b'foreign fixture')
+        self.assertEqual(submit([a,c])[1]['reason'], 'fm_exists')
+        self.assertEqual((destination / 'other.srt').read_bytes(), b'foreign fixture')
+        (destination / 'other.srt').unlink()
+        (second / 'other.srt').write_bytes(b'updated fixture')
+        self.assertEqual(submit([a,c])[1]['reason'], 'fm_stale')
+        self.assertFalse(list(destination.iterdir()))
+        self.assertEqual((first / 'same.srt').read_bytes(), b'first')
+        self.assertFalse(list((self.h.state / 'file-manager' / 'durable' / 'jobs').glob('*.job')))
 
     def test_package_smoke_completed_history_and_reuse(self):
         client, _, csrf = self.signed_in()
