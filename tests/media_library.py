@@ -414,13 +414,15 @@ class MediaLibraryTest(browser.BrowserTest):
         self.assertEqual(cases, [10, 10, *['media_zip_size'] * 5, 2 ** 63 - 1, 'media_zip_size'])
 
     def test_worker_rejects_invalid_cli_arguments(self):
-        for flags, ini in [
-            (['--unknown'], []), (['--scheduled=yes'], []), (['--steps'], []),
-            (['--steps=1', '--steps=2'], []), (['--steps=1', 'extra'], []),
-            (['--', 'extra'], []), (['--steps=1'], ['-d', 'register_argc_argv=0']),
+        worker = str(transfer.ROOT / 'worker.php')
+        for args in [
+            [worker, '--unknown'], [worker, '--scheduled=yes'], [worker, '--steps'],
+            [worker, '--steps=1', '--steps=2'], [worker, '--steps=1', 'extra'],
+            [worker, '--', 'extra'],
+            ['-r', 'unset($argv); require "worker.php";', '--', '--steps=1'],
         ]:
-            with self.subTest(flags=flags, ini=ini):
-                result = subprocess.run([transfer.PHP, *ini, str(transfer.ROOT / 'worker.php'), *flags],
+            with self.subTest(args=args):
+                result = subprocess.run([transfer.PHP, *args],
                                         cwd=transfer.ROOT, env=self.h.env, capture_output=True, timeout=30)
                 self.assertEqual(result.returncode, 2, result.stderr.decode(errors='replace'))
                 self.assertIn(b'Usage: php worker.php', result.stderr)

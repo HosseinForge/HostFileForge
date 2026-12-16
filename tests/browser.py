@@ -50,7 +50,8 @@ class BrowserTest(unittest.TestCase):
             port = sock.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}/"
         self.app = subprocess.Popen(
-            [transfer.PHP, "-d", "session.save_path=" + str(self.sessions),
+            # Tests rewrite the private PHP fixture during a server run, sometimes within one timestamp tick.
+            [transfer.PHP, "-d", "opcache.enable=0", "-d", "session.save_path=" + str(self.sessions),
              "-d", "memory_limit=" + getattr(self, "php_memory_limit", "128M"), "-S", f"127.0.0.1:{port}",
              "-t", str(transfer.ROOT)],
             cwd=transfer.ROOT, env=self.h.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
