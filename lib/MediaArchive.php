@@ -321,19 +321,28 @@ final class MediaArchive
         $directory = ($stat['mode'] & 0170000) === 0040000;
         self::memberName($directory ? $name . '/' : $name, $directory);
         self::register($nodes, $name, $directory, true);
-        $size = $stat['size'];
-        if (!$directory && (!is_int($size) || $size < 0 || $size > $limits['entry_bytes'] || $size > $limits['total_bytes'] - $bytes)) {
-            throw new JobError('media_zip_size', 'حجم عضو یا مجموع فایل‌ها از سقف ZIP بیشتر است.', 422);
-        }
+        $total = $directory ? $bytes : self::checkedTotal($bytes, $stat['size'], $limits['entry_bytes'], $limits['total_bytes']);
         $files[] = ['source' => $source, 'path' => $name, 'directory' => $directory, 'identity' => MediaFiles::snapshot($stat)];
         if (!$directory) {
-            $bytes += $size;
+            $bytes = $total;
             return;
         }
         foreach (new FilesystemIterator(fullPathFromRelative($source), FilesystemIterator::SKIP_DOTS) as $entry) {
             $leaf = $entry->getFilename();
             self::collect(MediaFiles::path($source, $leaf), $name . '/' . $leaf, $files, $nodes, $bytes, $deadline, $limits);
         }
+    }
+
+    private static function checkedTotal(int $bytes, mixed $size, int $entryLimit, int $totalLimit): int
+    {
+        if ($bytes >= 0 && $bytes <= $totalLimit && is_int($size) && $size >= 0
+            && $size <= $entryLimit && $size <= $totalLimit - $bytes) {
+            $total = $bytes + $size;
+            if (is_int($total)) {
+                return $total;
+            }
+        }
+        throw new JobError('media_zip_size', 'حجم عضو یا مجموع فایل‌ها از سقف ZIP بیشتر است.', 422);
     }
 
     private static function extract(array &$task, array &$job, string $payload, float $deadline, Closure $checkpoint): bool

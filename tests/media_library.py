@@ -399,6 +399,32 @@ class MediaLibraryTest(browser.BrowserTest):
         self.h.configure(archive_max_members=801)
         self.assertEqual(self.media('archive', {'path': path.name}, expected=422)['reason'], 'media_zip_config')
 
+    def test_archive_total_integer_boundaries(self):
+        cases = self.cli("""
+            $total = new ReflectionMethod(MediaArchive::class, 'checkedTotal');
+            $results = [];
+            foreach ([[7, 3, 5, 10], [10, 0, 5, 10], [7, 4, 5, 10], [0, 6, 5, 10], [0, -1, 5, 10],
+                      [0, '3', 5, 10], [0, 3.5, 5, 10], [PHP_INT_MAX - 1, 1, 5, PHP_INT_MAX],
+                      [PHP_INT_MAX, 1, 5, PHP_INT_MAX]] as $case) {
+                try { $results[] = $total->invoke(null, ...$case); }
+                catch (JobError $error) { $results[] = $error->reason; }
+            }
+            echo json_encode($results);
+        """)
+        self.assertEqual(cases, [10, 10, *['media_zip_size'] * 5, 2 ** 63 - 1, 'media_zip_size'])
+
+    def test_worker_rejects_invalid_cli_arguments(self):
+        for flags, ini in [
+            (['--unknown'], []), (['--scheduled=yes'], []), (['--steps'], []),
+            (['--steps=1', '--steps=2'], []), (['--steps=1', 'extra'], []),
+            (['--', 'extra'], []), (['--steps=1'], ['-d', 'register_argc_argv=0']),
+        ]:
+            with self.subTest(flags=flags, ini=ini):
+                result = subprocess.run([transfer.PHP, *ini, str(transfer.ROOT / 'worker.php'), *flags],
+                                        cwd=transfer.ROOT, env=self.h.env, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 2, result.stderr.decode(errors='replace'))
+                self.assertIn(b'Usage: php worker.php', result.stderr)
+
     def test_upgrade_preserves_prior_upload_and_jobs(self):
         if not OPTIONS.baseline_root:
             self.skipTest('Previous runtime was not supplied')

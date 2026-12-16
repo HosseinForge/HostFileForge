@@ -12,12 +12,18 @@ $stepNs = 0;
 $fileStepNs = 0;
 $filePerformed = false;
 
-$options = getopt('', ['uid:', 'steps:', 'budget:', 'adopt-uid:', 'sha256:', 'timings', 'scheduled',
-    'file-operations-only', 'operation:'], $firstExtra);
+$longOptions = ['uid:', 'steps:', 'budget:', 'adopt-uid:', 'sha256:', 'timings', 'scheduled', 'file-operations-only', 'operation:'];
+$arguments = $argv ?? null;
+$firstExtra = 0;
+$options = getopt('', $longOptions, $firstExtra);
+$validArguments = is_array($arguments) && array_is_list($arguments) && $arguments !== []
+    && is_array($options) && $firstExtra === count($arguments)
+    && worker_arguments_match($arguments, $longOptions, $options);
+$options = is_array($options) ? $options : [];
 $filesOnly = isset($options['file-operations-only']) || isset($options['operation']);
 $limit = filter_var($options['steps'] ?? 100, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 100]]);
 $budget = filter_var($options['budget'] ?? FILMBAZ['worker_budget_seconds'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 86400]]);
-if ($limit === false || $budget === false || $firstExtra !== $argc
+if (!$validArguments || $limit === false || $budget === false
     || (isset($options['uid']) && !is_string($options['uid']))
     || (isset($options['operation']) && (!is_string($options['operation']) || preg_match('/\A[a-f0-9]{32}\z/D', $options['operation']) !== 1))
     || ($filesOnly && (isset($options['uid']) || isset($options['adopt-uid'])))
@@ -25,6 +31,36 @@ if ($limit === false || $budget === false || $firstExtra !== $argc
     || (isset($options['sha256']) && !is_string($options['sha256']))) {
     fwrite(STDERR, ProjectIdentity::name() . "\nUsage: php worker.php [--budget=1..86400] [--steps=1..100] [--uid=JOB | --file-operations-only | --operation=ID] [--timings] [--scheduled] [--adopt-uid=OLD_JOB --sha256=EXPECTED_HEX]\n");
     exit(2);
+}
+
+/** Verify options that getopt can otherwise silently skip. */
+function worker_arguments_match(array $arguments, array $longOptions, array $options): bool
+{
+    $matched = [];
+    for ($index = 1; $index < count($arguments); $index++) {
+        $argument = $arguments[$index];
+        if ($argument === '--' && $index === count($arguments) - 1) {
+            break;
+        }
+        if (!is_string($argument) || !str_starts_with($argument, '--')) {
+            return false;
+        }
+        $parts = explode('=', substr($argument, 2), 2);
+        $name = $parts[0];
+        if (isset($matched[$name])) {
+            return false;
+        }
+        if (in_array($name . ':', $longOptions, true)) {
+            $value = $parts[1] ?? $arguments[++$index] ?? null;
+            if (!is_string($value) || $value === '' || ($options[$name] ?? null) !== $value) {
+                return false;
+            }
+        } elseif (count($parts) !== 1 || !in_array($name, $longOptions, true) || ($options[$name] ?? null) !== false) {
+            return false;
+        }
+        $matched[$name] = true;
+    }
+    return count($matched) === count($options);
 }
 $scheduler = null;
 define('FILMBAZ_CRON', isset($options['scheduled']));
