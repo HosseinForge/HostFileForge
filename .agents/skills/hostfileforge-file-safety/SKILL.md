@@ -1,0 +1,6 @@
+---
+name: hostfileforge-file-safety
+description: Use when changing HostFileForge file copy, move, trash, restore, conflict resolution, publication or recovery UI.
+---
+
+Verify the policy and journal contracts in the library before labeling an action. Show the source and destination and explain replacement separately from merging. Only authorize a complete, current preview. Require replacement consent for policies that alter existing files. Clear consent on preview changes. Explain the scope of cancellation and keep recovery available after partial publication.
