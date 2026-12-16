@@ -6,13 +6,14 @@ final class FileManagerBatch
     public const MAX_ITEMS = 8;
 
     public static function run(string $action, string $items, string $target, string $csrf,
-        bool $queued = false, string $requestId = ''): array
+        bool $queued = false, string $requestId = '', string $policy = 'abort', bool $preview = false): array
     {
         $action = substr($action, 5);
         if (!in_array($action, ['copy','move','delete'], true)) {
             throw new JobError('fm_batch', t('نوع عملیات گروهی معتبر نیست.'), 400);
         }
-        $queued = $queued || $action === 'delete';
+        DirectoryMergePlan::requirePolicy($action, $policy);
+        $queued = $queued || $action === 'delete' || $policy !== 'abort';
         try {
             $sources = json_decode($items, true, 5, JSON_THROW_ON_ERROR);
         } catch (JsonException $error) {
@@ -48,7 +49,30 @@ final class FileManagerBatch
                 }
                 $destinations[$key] = true;
             }
-            $plan[] = ['path'=>$path, 'guard'=>$item['guard'], 'destination'=>$destination];
+            $token = $item['preview_token'] ?? '';
+            if (!is_string($token) || ($token !== '' && preg_match('/\A[a-f0-9]{64}\z/D', $token) !== 1)) {
+                throw new JobError('fm_merge_stale', DirectoryMergePlan::STALE, 409);
+            }
+            $plan[] = ['path'=>$path, 'guard'=>$item['guard'], 'destination'=>$destination, 'preview_token'=>$token];
+        }
+        if ($preview) {
+            if ($action === 'delete') {
+                throw new JobError('fm_conflict_policy', 'سیاست تعارض برای این عملیات معتبر نیست.', 422);
+            }
+            $previews = [];
+            foreach ($plan as $item) {
+                $row = ['source' => $item['path'], 'destination' => $item['destination']];
+                try {
+                    $destination = $item['destination'];
+                    if ($destination !== null && managerEntry($destination, true) !== null) {
+                        $row += FileOperationQueue::preview($action, $item['path'], $destination, $policy, $csrf);
+                    }
+                } catch (JobError $failure) {
+                    $row += ['reason' => $failure->reason, 'message' => t($failure->getMessage())];
+                }
+                $previews[] = $row;
+            }
+            return ['status' => 'preview', 'previews' => $previews, 'message' => t('پیش‌نمایش تعارض')];
         }
         $operations = !$queued ? new FileManagerOperations(new ProgressManager(), batch: true) : null;
         $counts = array_fill_keys(['success','queued','failed','rejected','conflict','busy','recovery_required','not_run'], 0);
@@ -61,7 +85,8 @@ final class FileManagerBatch
                     if ($queued) {
                         $itemRequest = $requestId === '' ? null : substr(hash('sha256', $requestId . ':' . $index), 0, 32);
                         $job = FileOperationQueue::enqueue($action === 'delete' ? 'trash' : $action, $item['path'],
-                            $item['destination'], $item['guard'], $csrf, requestId: $itemRequest);
+                            $item['destination'], $item['guard'], $csrf, requestId: $itemRequest,
+                            conflictPolicy: $item['preview_token'] !== '' ? $policy : 'abort', previewToken: $item['preview_token']);
                         $row = ['status'=>'queued', 'operation_id'=>$job['id'], 'message'=>t('در صف ثبت شد.')];
                     } else {
                         $row = $operations->run($action, $item['path'], $item['destination'], $item['guard'], $csrf);

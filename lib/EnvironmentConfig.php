@@ -22,6 +22,7 @@ final class EnvironmentConfig
         'SITE_FAVICON_URL' => 'site_favicon_url',
         'DIRECTORY_HELPER' => 'directory_helper',
         'DIRECTORY_HELPER_SHA256' => 'directory_helper_sha256',
+        'DIRECTORY_MODE' => 'directory_mode',
     ];
 
     public static function process(string $key): string|false
@@ -62,6 +63,7 @@ final class EnvironmentConfig
                 'SESSION_IDLE_SECONDS' => preg_match('/\A[0-9]{2,5}\z/D', $value)
                     && (int)$value >= 60 && (int)$value <= 86400 ? (int)$value : throw self::invalid(),
                 'LEGACY_META_DIR' => $value === 'null' || $value === '' ? null : self::absolute($value),
+                'DIRECTORY_MODE' => in_array($value, ['standard', 'strict'], true) ? $value : throw self::invalid(),
                 'STATE_DIR', 'DOWNLOAD_DIR', 'DOCUMENT_ROOT' => self::absolute($value),
                 'DOWNLOAD_URL' => preg_match('~\A/(?!/)[A-Za-z0-9/_%.-]*\z~D', $value)
                     ? $value : throw self::invalid(),

@@ -25,7 +25,7 @@ RUNTIME = (
     "downloadFileManager/lib/functions.php", "downloadFileManager/lib/list.php",
     "downloadFileManager/lib/Operations.php", "downloadFileManager/lib/Browse.php", "downloadFileManager/lib/Batch.php", "lib/FileManagerState.php", "FILE_MANAGER_GUIDE_FA.md",
     "lib/FileOperationStore.php", "lib/FileOperationQueue.php", "lib/FileOperationRunner.php", "lib/FileOperationPayload.php",
-    "lib/DirectoryPublication.php", "lib/DirectoryNativeProcess.php",
+    "lib/DirectoryPublication.php", "lib/DirectoryNativeProcess.php", "lib/DirectoryMergePlan.php", "lib/DirectoryMergeExecution.php",
     "lib/UploadStore.php", "lib/UploadTransfer.php", "lib/Uploads.php", "downloadFileManager/uploads.php",
     "downloadFileManager/uploadAction.php", "downloadFileManager/assets/css/uploads.css",
     "downloadFileManager/assets/js/uploads.js", "downloadFileManager/assets/js/upload-hash.js",

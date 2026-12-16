@@ -195,8 +195,9 @@ final class HostingDiagnostics
                 $capability = $directoryPublisher->probe($root);
                 $directoryCapability['volumes'][$role] = $capability;
                 $add($role . '_directory_publication', t('انتشار پوشه بدون جایگزینی') . ' / ' . $scope,
-                    $capability['atomic_directory_publication'] ? 'SUPPORTED' : 'UNSUPPORTED',
-                    $capability['atomic_directory_publication']
+                    $capability['atomic_directory_publication'] ? 'SUPPORTED'
+                        : ($capability['backend'] === 'php_standard' ? 'SUPPORTED WITH LIMITATIONS' : 'UNSUPPORTED'),
+                    $capability['backend'] !== null
                         ? t('مقصد موجود حفظ شد و انتقال به نام تازه موفق بود.') . ' [' . $capability['backend'] . ']'
                         : t('انتشار اتمیک بدون بازنویسی در این Volume و SAPI تأیید نشد.') . ' [' . $capability['reason'] . ']');
                 $add($role . '_directory_sync', t('همگام‌سازی پوشه') . ' / ' . $scope,

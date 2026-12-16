@@ -94,7 +94,9 @@ final class FileOperationStore
             || !in_array($header['state'] ?? null, ['queued', 'running', 'paused', 'retry_wait', 'recovery_required',
                 'completed', 'partially_completed', 'failed', 'cancelled'], true)
             || !in_array($header['phase'] ?? null, ['prepare', 'inventory', 'transfer', 'ready', 'publishing',
-                'published', 'removing_source', 'history', 'cleanup', 'purging', 'done'], true)
+                'published', 'removing_source', 'history', 'cleanup', 'purging', 'merge', 'done'], true)
+            || (isset($header['conflict_policy']) && (!in_array($header['conflict_policy'], DirectoryMergePlan::POLICIES, true)
+                || !in_array($header['type'], ['copy', 'move'], true)))
             || !isset($header['created'], $header['updated'], $header['attempts'], $header['fingerprint'])
             || !array_key_exists('source', $header) || !array_key_exists('destination', $header)
             || !array_key_exists('trash_id', $header)) {
@@ -123,6 +125,11 @@ final class FileOperationStore
                     throw self::error();
                 }
             }
+        } elseif (isset($header['paths']) && (!isset($header['conflict_policy']) || !is_array($header['paths']) || !array_is_list($header['paths'])
+            || count($header['paths']) !== 3 || $header['paths'][0] !== $header['source']
+            || $header['paths'][1] !== $header['destination'] || !is_string($header['paths'][2])
+            || FileManagerState::relative($header['paths'][2]) === '')) {
+            throw self::error();
         }
         if (!is_int($header['created']) || !is_int($header['updated']) || !is_int($header['attempts'])
             || !is_bool($header['directory'] ?? null) || !is_string($header['fingerprint'])
@@ -141,6 +148,7 @@ final class FileOperationStore
             || !self::identityList($detail['initial_identity'] ?? null, 5) || !is_int($detail['initial_ctime'] ?? null)
             || !is_bool($detail['copy_payload'] ?? null) || !is_bool($detail['alternate_stage'] ?? null)
             || !is_int($detail['target_device'] ?? null) || !is_array($detail['history'] ?? null)
+            || (isset($detail['directory_mode']) && !in_array($detail['directory_mode'], ['standard', 'strict'], true))
             || !array_is_list($detail['history']) || count($detail['history']) > 120
             || ($detail['copy_payload'] && !self::identityList($detail['stage_base_identity'] ?? null, 5))
             || (isset($detail['publication_identity']) && !self::identityList($detail['publication_identity'], 5))
@@ -153,6 +161,33 @@ final class FileOperationStore
                 || !array_key_exists('instance', $reference) || ($reference['instance'] !== null && !is_string($reference['instance']))
                 || !self::identityList($reference['identity'] ?? null, 4)) {
                 throw self::error();
+            }
+        }
+        if (isset($detail['merge'])) {
+            $merge = $detail['merge'];
+            if (!is_array($merge) || !is_array($detail['snapshot'] ?? null)
+                || !is_array($merge['rows'] ?? null) || !array_is_list($merge['rows'])
+                || !self::identityList($merge['root_parent'] ?? null, 5)) {
+                throw self::error();
+            }
+            FileOperationPayload::validateSnapshot($detail['snapshot']);
+            if (count($merge['rows']) !== count($detail['snapshot']['entries'])) {
+                throw self::error();
+            }
+            foreach ($merge['rows'] as $index => $row) {
+                if (!is_array($row) || !is_string($row['target'] ?? null)
+                    || FileManagerState::relative($row['target']) !== $row['target']
+                    || !in_array($row['action'] ?? null, ['merge', 'mkdir', 'add', 'skip', 'keep', 'replace', 'conflict'], true)
+                    || !array_key_exists('parent', $row)
+                    || ($index === 0 ? $row['parent'] !== null
+                        : (!is_int($row['parent']) || $row['parent'] < 0 || $row['parent'] >= $index))
+                    || (isset($row['alternate']) && ($index !== 0 || $row['action'] !== 'keep' || !is_string($row['alternate'])
+                        || FileManagerState::relative($row['alternate']) === ''))
+                    || (isset($row['prior']) && (!is_array($row['prior'])
+                        || !self::identityList($row['prior']['identity'] ?? null, 5)
+                        || !is_int($row['prior']['ctime'] ?? null) || !is_int($row['prior']['nlink'] ?? null)))) {
+                    throw self::error();
+                }
             }
         }
         return $detail;
@@ -174,6 +209,27 @@ final class FileOperationStore
         self::write($root . '/jobs/' . self::id($detail['id']) . '.data', $detail, self::DETAIL_LIMIT);
     }
 
+    public static function mergeProgress(string $root, string $id, array $plan): array
+    {
+        $progress = self::read($root . '/jobs/' . self::id($id) . '.merge', self::DETAIL_LIMIT);
+        if ($progress === null) {
+            return ['index' => 0, 'parents' => [], 'committed' => []];
+        }
+        if (($progress['version'] ?? null) !== 1 || ($progress['id'] ?? null) !== $id
+            || !is_int($progress['index'] ?? null) || $progress['index'] < 0 || $progress['index'] > count($plan['rows'])
+            || !is_array($progress['parents'] ?? null) || !is_array($progress['committed'] ?? null)
+            || (isset($progress['intent']) && (!self::identityList($progress['intent']['identity'] ?? null, 5)
+                || !in_array($progress['intent']['phase'] ?? null, ['publish', 'detach'], true)))) {
+            throw self::error();
+        }
+        return $progress;
+    }
+
+    public static function saveMergeProgress(string $root, string $id, array $progress): void
+    {
+        self::write($root . '/jobs/' . self::id($id) . '.merge', ['version' => 1, 'id' => $id] + $progress, self::DETAIL_LIMIT);
+    }
+
     public static function mediaDetail(string $root, string $id): array
     {
         $detail = self::read($root . '/jobs/' . self::id($id) . '.data', self::DETAIL_LIMIT);
@@ -192,7 +248,7 @@ final class FileOperationStore
     {
         self::id($id);
         // A terminal header survives a crash after detail removal and can be pruned again.
-        foreach (['command.next', 'command', 'data.next', 'data', 'job.next', 'job'] as $suffix) {
+        foreach (['command.next', 'command', 'merge.next', 'merge', 'data.next', 'data', 'job.next', 'job'] as $suffix) {
             $path = $root . '/jobs/' . $id . '.' . $suffix;
             if (self::file($path) !== null && !@unlink($path)) {
                 throw self::error();

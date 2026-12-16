@@ -11,6 +11,15 @@ final class DirectoryPublication
     private string $helper = '';
     private string $digest = '';
 
+    public function __construct(private ?string $selectedMode = null)
+    {
+    }
+
+    public function mode(): string
+    {
+        return ($this->selectedMode ?? FILMBAZ['directory_mode'] ?? 'standard') === 'standard' ? 'standard' : 'strict';
+    }
+
     public function runtime(): array
     {
         if ($this->runtime !== null) {
@@ -35,7 +44,9 @@ final class DirectoryPublication
             'ffi_installed' => $installed, 'ffi_usable' => $this->ffi !== null,
             'proc_open_available' => function_exists('proc_open'),
             'native_helper' => PHP_OS_FAMILY === 'Linux' ? DirectoryNativeProcess::trust($this->helper, $this->digest) : 'not_applicable',
-            'php_compatibility_available' => false, 'incremental_directory_publication' => false,
+            'mode' => $this->mode(), 'php_compatibility_available' => in_array(PHP_OS_FAMILY, ['Linux', 'Windows'], true)
+                && function_exists('rename'),
+            'incremental_directory_publication' => function_exists('mkdir') && function_exists('link'),
         ];
     }
 
@@ -64,7 +75,8 @@ final class DirectoryPublication
         $runtime = $this->runtime();
         $entry = self::directory($parent);
         $result = ['backend' => null, 'atomic_directory_publication' => false, 'directory_fsync' => null,
-            'native_verified' => false, 'reason' => 'probe_parent_invalid', 'backends' => []];
+            'native_verified' => false, 'reason' => 'probe_parent_invalid', 'backends' => [],
+            'metadata_only_move' => false, 'external_writer_exclusion' => 'not_provided'];
         if ($entry === null) {
             return $result;
         }
@@ -74,8 +86,8 @@ final class DirectoryPublication
         }
         $choices = match (PHP_OS_FAMILY) {
             'Windows' => ['windows' => true],
-            'Linux' => ['linux_ffi' => $runtime['ffi_usable'],
-                'linux_helper' => $runtime['native_helper'] === 'verified_executable'],
+            'Linux' => $this->mode() === 'standard' ? ['php_standard' => $runtime['php_compatibility_available']]
+                : ['linux_ffi' => $runtime['ffi_usable'], 'linux_helper' => $runtime['native_helper'] === 'verified_executable'],
             default => [],
         };
         $result['reason'] = 'no_verified_backend';
@@ -88,7 +100,8 @@ final class DirectoryPublication
             $result['backends'][$backend] = $reason;
             if ($reason === 'supported') {
                 $result['backend'] ??= $backend;
-                $result['atomic_directory_publication'] = true;
+                $result['atomic_directory_publication'] = $backend !== 'php_standard';
+                $result['metadata_only_move'] = true;
                 $result['directory_fsync'] = $sync;
                 $result['native_verified'] = $result['native_verified'] || $backend === 'linux_helper';
                 $result['reason'] = 'supported';
@@ -179,7 +192,12 @@ final class DirectoryPublication
                 min(DirectoryNativeProcess::TIMEOUT_SECONDS, $remaining ?? DirectoryNativeProcess::TIMEOUT_SECONDS));
         } else {
             try {
-                $ok = $backend === 'windows' ? @rename($source, $target)
+                // Linux PHP may replace an empty directory created by an external writer
+                // after this check. Strict mode is required for kernel no-replace semantics.
+                if ($backend === 'php_standard' && FileOperationStore::exists($target)) {
+                    return 'conflict';
+                }
+                $ok = in_array($backend, ['windows', 'php_standard'], true) ? @rename($source, $target)
                     : $this->ffi !== null && ($this->ffi)($source, $target) === 0;
             } catch (Throwable $failure) {
                 return 'uncertain';

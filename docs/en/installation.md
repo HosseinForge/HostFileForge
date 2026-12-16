@@ -4,7 +4,7 @@
 |---|---|
 | Architectural floor | PHP 8.1. Use 64-bit PHP with cURL for remote transfers. |
 | Beta validation targets | PHP 8.3, 8.4 and 8.5 on Windows and Ubuntu. |
-| Optional features | Fileinfo for media, ZipArchive/libzip for ZIP, and FFI or the verified helper for Linux directory publication. Check each SAPI and destination volume. |
+| Optional features | Fileinfo for media, ZipArchive/libzip for ZIP, and FFI or the verified helper for strict atomic Linux publication. Standard directory operations require neither native option. |
 
 See [directory operations](directory-operations.md) for optional helper setup and recovery.
 

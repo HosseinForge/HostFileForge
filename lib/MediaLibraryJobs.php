@@ -342,7 +342,7 @@ final class MediaLibraryJobs
         }
         $operations = self::reconciliation($root);
         for ($count = 0; $count < 12 && $task['upload_index'] < count($task['uploads']) && microtime(true) < $deadline; $count++) {
-            $task['history'][] = self::uploadHistory($task['uploads'][$task['upload_index']++], $operations);
+            $task['history'][] = self::uploadHistory($root, $task['uploads'][$task['upload_index']++], $operations);
         }
         return $task['upload_index'] >= count($task['uploads']);
     }
@@ -366,7 +366,8 @@ final class MediaLibraryJobs
     private static function reconciliation(string $root): array
     {
         $headers = array_filter(FileOperationStore::headers($root), static fn(array $header): bool =>
-            in_array($header['state'], ['completed', 'partially_completed'], true)
+            (in_array($header['state'], ['completed', 'partially_completed'], true)
+                || ($header['state'] === 'cancelled' && isset($header['conflict_policy'])))
             && in_array($header['type'], ['move', 'trash', 'restore', 'purge', 'media-rename', 'media-undo'], true));
         uasort($headers, static fn(array $a, array $b): int => [$a['finished'], $a['created']] <=> [$b['finished'], $b['created']]);
         $operations = [];
@@ -380,14 +381,15 @@ final class MediaLibraryJobs
                 }
                 continue;
             }
-            $operations[] = ['type' => $header['type'], 'id' => $header['id'], 'time' => $header['finished'],
+            $operationType = isset($header['conflict_policy']) ? 'merge_move' : $header['type'];
+            $operations[] = ['type' => $operationType, 'id' => $header['id'], 'time' => $header['finished'],
                 'source' => $header['source'], 'target' => $header['destination'], 'trash_id' => $header['trash_id'],
                 'identity' => $header['published_identity'] ?? null, 'directory' => $header['directory']];
         }
         return $operations;
     }
 
-    private static function uploadHistory(array $upload, array $operations): array
+    private static function uploadHistory(string $root, array $upload, array $operations): array
     {
         $original = $upload['destination'];
         $path = $original;
@@ -414,7 +416,13 @@ final class MediaLibraryJobs
                 continue;
             }
             $candidateSuffix = substr($path, strlen($operation['source']));
-            if ($operation['type'] === 'trash') {
+            if ($operation['type'] === 'merge_move') {
+                $published = self::mergedUploadLocation($root, $operation, ltrim($candidateSuffix, '/'), $identity);
+                if ($published !== null) {
+                    $path = $published;
+                    $event = 'moved';
+                }
+            } elseif ($operation['type'] === 'trash') {
                 if ($candidateSuffix === '' && $operation['identity'] === $identity) {
                     $trash = $operation['id'];
                     $suffix = $candidateSuffix;
@@ -431,6 +439,24 @@ final class MediaLibraryJobs
         $row['history_event'] = $row['state'] === 'local_path_changed' || $row['state'] === 'local_file_exists' || $trash !== null
             ? $event : null;
         return $row;
+    }
+
+    private static function mergedUploadLocation(string $root, array $operation, string $suffix, array $identity): ?string
+    {
+        $detail = FileOperationStore::detail($root, $operation['id']);
+        $plan = $detail['merge'];
+        $progress = FileOperationStore::mergeProgress($root, $operation['id'], $plan);
+        foreach ($detail['snapshot']['entries'] as $index => $entry) {
+            if ($index >= $progress['index']) {
+                break;
+            }
+            $row = $plan['rows'][$index];
+            if ($entry['path'] === $suffix && $entry['identity'] === $identity
+                && in_array($row['action'], ['add', 'replace', 'keep'], true)) {
+                return $row['alternate'] ?? $operation['target'] . ($row['target'] === '' ? '' : '/' . $row['target']);
+            }
+        }
+        return null;
     }
 
     private static function historyRow(string $type, string $id, string $original, ?string $current, ?array $identity,

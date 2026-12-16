@@ -8,12 +8,14 @@ final class FileOperationQueue
     private const PUBLIC_METRICS = ['total_bytes', 'committed_bytes', 'processed_bytes', 'verified_bytes', 'reprocessed_bytes',
         'checkpoint_count', 'current_file', 'current_offset', 'total_files', 'processed_files', 'fsync_ms',
         'copy_ms', 'verify_ms', 'journal_ms', 'peak_memory_bytes', 'lock_ms', 'failure_count',
-        'inventory_ms', 'validation_ms', 'publication_ms'];
+        'inventory_ms', 'validation_ms', 'publication_ms', 'metadata_bytes', 'processed_entries', 'remaining_entries',
+        'merged_directories', 'replaced_files', 'skipped_files', 'renamed_conflicts', 'type_conflicts'];
 
     public static function enqueue(string $kind, ?string $source, ?string $destination, string $guard = '',
         string $csrf = '', ?string $trashId = null, ?string $requestId = null, bool $expiredOnly = false,
-        ?array $expectedSnapshot = null): array
+        ?array $expectedSnapshot = null, string $conflictPolicy = 'abort', string $previewToken = ''): array
     {
+        DirectoryMergePlan::requirePolicy($kind, $conflictPolicy);
         $fromPublic = in_array($kind, ['copy', 'move', 'trash'], true);
         $toPublic = in_array($kind, ['copy', 'move', 'restore'], true);
         if (!in_array($kind, ['copy', 'move', 'trash', 'restore', 'purge'], true)
@@ -29,7 +31,11 @@ final class FileOperationQueue
         if ($requestId !== null && preg_match('/\A[a-zA-Z0-9._:-]{16,128}\z/D', $requestId) !== 1) {
             throw new JobError('fm_request_id', 'شناسهٔ درخواست معتبر نیست.', 400);
         }
-        $fingerprint = hash('sha256', serialize([$kind, $source, $destination, $trashId]));
+        $request = [$kind, $source, $destination, $trashId];
+        if ($conflictPolicy !== 'abort') {
+            $request[] = $conflictPolicy;
+        }
+        $fingerprint = hash('sha256', serialize($request));
         $id = $requestId === null ? bin2hex(random_bytes(16)) : substr(hash('sha256', $requestId), 0, 32);
         self::runtime();
         $knownRoot = FileOperationStore::root();
@@ -44,7 +50,7 @@ final class FileOperationQueue
             if ($guard !== '' && !hash_equals(managerGuard($source, FileManagerState::identity($entry), $csrf), $guard)) {
                 throw new JobError('fm_stale', 'مبدأ از زمان نمایش تغییر کرده است. صفحه را تازه‌سازی کنید.', 409);
             }
-            if (($entry['mode'] & 0170000) === 0040000) {
+            if (($entry['mode'] & 0170000) === 0040000 || $conflictPolicy !== 'abort') {
                 $started = hrtime(true);
                 $approval = FileOperationPayload::snapshot(fullPathFromRelative($source), true);
                 $inventoryMs = round((hrtime(true) - $started) / 1e6, 3);
@@ -92,15 +98,31 @@ final class FileOperationQueue
                 throw new JobError('fm_stale', 'پوشه در زمان تأیید عملیات تغییر کرد.', 409);
             }
             $directory = $identity[2] === 0040000;
+            $merge = null;
+            if ($conflictPolicy !== 'abort') {
+                if ($approval === null || $source === null || $destination === null) {
+                    throw new JobError('fm_merge_target', 'ادغام به دو مسیر مجزا و موجود نیاز دارد.', 409);
+                }
+                $merge = DirectoryMergePlan::build($source, $destination, $kind, $conflictPolicy, $approval);
+                $expected = DirectoryMergePlan::token($kind, $source, $destination, $conflictPolicy, $approval, $merge, $csrf);
+                if (!hash_equals($expected, $previewToken)) {
+                    throw new JobError('fm_merge_stale', DirectoryMergePlan::STALE, 409);
+                }
+            }
+            $extra = $merge['rows'][0]['alternate'] ?? null;
+            if ($extra !== null) {
+                self::checkReservations($headers, [$extra]);
+                Uploads::assertAvailable($extra);
+            }
             $targetParent = $destination !== null
-                ? FileOperationRunner::targetParent($destination, $directory, false)
+                ? FileOperationRunner::targetParent($destination, $directory, false, $merge !== null)
                 : FileOperationRunner::named($root . '/trash');
             $cross = $entry['dev'] !== $targetParent['dev'];
             $transfer = $kind === 'copy' || ($cross && $kind !== 'purge');
-            if ($cross && $directory) {
+            if ($cross && ($directory || $merge !== null)) {
                 throw new JobError('fm_cross_volume', 'انتقال به فضای موقت خصوصی روی Volume مقصد نیاز دارد.', 422);
             }
-            if ($directory && $kind !== 'purge') {
+            if ($directory && $kind !== 'purge' && $merge === null) {
                 $publisher = new DirectoryPublication();
                 if ($destination === null) {
                     $publisher->requireAt($root . '/trash');
@@ -117,12 +139,13 @@ final class FileOperationQueue
             if ($transfer && ($stageEntry['dev'] ?? null) !== $targetParent['dev']) {
                 throw new JobError('fm_cross_volume', 'انتقال به فضای موقت خصوصی روی Volume مقصد نیاز دارد.', 422);
             }
-            if (!$directory && $kind !== 'purge' && !function_exists('link')) {
+            if ((!$directory || $merge !== null) && $kind !== 'purge' && !function_exists('link')) {
                 throw new JobError('fm_capability', 'انتشار بدون جایگزینی فایل در این محیط در دسترس نیست.', 422);
             }
             $history = [];
             if ($kind !== 'purge') {
-                $history = (new FileManagerOperations(new ProgressManager()))->checkJobs($kind, $source ?? $destination, $destination);
+                $history = (new FileManagerOperations(new ProgressManager()))->checkJobs($kind, $source ?? $destination,
+                    $destination, $extra === null ? [] : [$extra]);
             }
             if ($kind === 'restore') {
                 $history = FileOperationStore::detail($root, $trashId)['history'];
@@ -143,15 +166,47 @@ final class FileOperationQueue
             $detail = ['version' => 1, 'id' => $id, 'initial_identity' => $identity, 'initial_ctime' => $entry['ctime'],
                 'copy_payload' => $transfer, 'target_device' => $targetParent['dev'], 'history' => $history,
                 'alternate_stage' => $alternate, 'stage_base_identity' => $stageEntry === null ? null : FileManagerState::identity($stageEntry)];
+            if (isset($publisher)) {
+                $detail['directory_mode'] = $publisher->mode();
+            }
             if ($approval !== null) {
                 $detail['snapshot'] = $approval;
                 $header['inventory_ms'] = $inventoryMs;
+            }
+            if ($merge !== null) {
+                $header['phase'] = 'merge';
+                $header['conflict_policy'] = $conflictPolicy;
+                $header['total_bytes'] = $approval['bytes'];
+                $header['total_files'] = $approval['files'];
+                if ($extra !== null) {
+                    $header['paths'] = [$source, $destination, $extra];
+                }
+                $detail['merge'] = $merge + ['root_parent' => FileManagerState::identity($targetParent)];
             }
             // Detail is inert until its header is durably published.
             FileOperationStore::saveDetail($root, $detail);
             FileOperationStore::saveHeader($root, $header);
             self::audit($header, 'enqueued');
             return self::publicJob($header);
+        } finally {
+            LockManager::release($tree);
+        }
+    }
+
+    public static function preview(string $kind, string $source, string $destination, string $policy, string $csrf): array
+    {
+        DirectoryMergePlan::requirePolicy($kind, $policy);
+        self::runtime();
+        $tree = LockManager::require('download-tree');
+        try {
+            FileManagerState::relative($source);
+            FileManagerState::relative($destination);
+            self::assertAvailable($source, $destination);
+            (new FileManagerOperations(new ProgressManager()))->checkJobs($kind, $source, $destination);
+            $snapshot = FileOperationPayload::snapshot(fullPathFromRelative($source), true);
+            $plan = DirectoryMergePlan::build($source, $destination, $kind, $policy, $snapshot);
+            return ['summary' => $plan['summary'], 'preview_token' =>
+                DirectoryMergePlan::token($kind, $source, $destination, $policy, $snapshot, $plan, $csrf)];
         } finally {
             LockManager::release($tree);
         }
@@ -397,7 +452,7 @@ final class FileOperationQueue
                 if ($h === null || !in_array($h['state'], ['queued', 'running', 'retry_wait'], true)) {
                     throw new JobError('fm_operation_transition', 'این فرمان در وضعیت فعلی مجاز نیست.', 409);
                 }
-                if ($command === 'cancel' && !in_array($h['phase'], ['prepare', 'inventory', 'transfer', 'ready'], true)) {
+                if ($command === 'cancel' && !in_array($h['phase'], ['prepare', 'inventory', 'transfer', 'ready', 'merge'], true)) {
                     throw new JobError('fm_cancel_committed', 'انتشار یا حذف آغاز شده است. وضعیت را با بازیابی همان عملیات بررسی کنید.', 409);
                 }
                 $accepted = FileOperationStore::commandRequest($root, $id, $command);
@@ -432,7 +487,7 @@ final class FileOperationQueue
                 }
                 $h['cancel_requested'] = true;
             } elseif ($command === 'cancel' && !self::terminal($h)) {
-                if (!in_array($h['phase'], ['prepare', 'inventory', 'transfer', 'ready'], true)
+                if (!in_array($h['phase'], ['prepare', 'inventory', 'transfer', 'ready', 'merge'], true)
                     && !($h['cancel_requested'] ?? false)) {
                     if ($h['phase'] !== 'publishing') {
                         throw new JobError('fm_cancel_committed', 'انتشار یا حذف آغاز شده است. وضعیت واقعی را از مسیر بازیابی تکمیل کنید.', 409);
@@ -534,7 +589,7 @@ final class FileOperationQueue
     {
         $public = array_intersect_key($h, array_flip(array_merge(self::PUBLIC_METRICS, ['id', 'type', 'source',
             'destination', 'state', 'phase', 'reason', 'attempts', 'trash_id', 'trash_source', 'directory', 'cancel_requested',
-            'recovery_history', 'successful_items', 'failed_items', 'auto_purge'])));
+            'recovery_history', 'successful_items', 'failed_items', 'auto_purge', 'conflict_policy'])));
         foreach (['created', 'updated', 'started', 'finished', 'heartbeat', 'retry_at'] as $name) {
             $public[$name === 'retry_at' ? $name : $name . '_at'] = self::iso($h[$name] ?? null);
         }

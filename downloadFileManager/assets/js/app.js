@@ -331,6 +331,13 @@ function openOperation(action, items, fromClipboard = false) {
             mode.name = 'run_mode';
             node('option',FilmBaz.t("ثبت در صف (مناسب فایل‌های حجیم)"),mode).value = 'background';
             node('option',FilmBaz.t("اجرای مستقیم (برای موارد کوچک)"),mode).value = 'direct';
+            const policy = node('select','',node('label',FilmBaz.t("سیاست تعارض"),operationContent));
+            policy.name = 'conflict_policy';
+            node('option',FilmBaz.t("توقف در تعارض"),policy).value = 'abort';
+            node('option',FilmBaz.t("ادغام پوشه‌ها و جایگزینی فایل‌های هم‌نام"),policy).value = 'merge_overwrite';
+            node('option',FilmBaz.t("ادغام پوشه‌ها و عبور از فایل‌های هم‌نام"),policy).value = 'merge_skip';
+            node('option',FilmBaz.t("جایگزینی فقط با فایل جدیدتر"),policy).value = 'merge_newer';
+            node('option',FilmBaz.t("ادغام پوشه‌ها و نگهداری هر دو فایل"),policy).value = 'merge_keep_both';
             button(FilmBaz.t("ساخت زیرپوشهٔ مقصد"),operationContent,() => {
                 picker.replaceChildren();
                 const name = node('input','',node('label',FilmBaz.t("نام یا مسیر زیرپوشه"),picker));
@@ -380,11 +387,29 @@ document.getElementById('advanced-form').addEventListener('submit', async event 
     if (busy || !operation) return;
     const {action,items,fromClipboard} = operation;
     const fields = new FormData(event.target);
+    const policy = fields.get('conflict_policy') || 'abort';
+    const itemFields = items.map(item => fields.get('new_name') ? {...item,name:fields.get('new_name')} : item);
     const payload = requestBody({ action: action === 'mkdir' ? action : 'bulk_' + action, target_path:fields.get('target_path') || '' });
     if (action === 'mkdir') payload.set('new_name',fields.get('new_name'));
-    else payload.set('items',JSON.stringify(items.map(item => fields.get('new_name') ? {...item,name:fields.get('new_name')} : item)));
+    else payload.set('items',JSON.stringify(itemFields));
     if (fields.has('run_mode')) payload.set('run_mode',fields.get('run_mode'));
-    const queued = action === 'delete' || fields.get('run_mode') === 'background';
+    let previewOnly = false;
+    let approvalKey = '';
+    if (policy !== 'abort') {
+        payload.set('conflict_policy',policy);
+        payload.set('run_mode','background');
+        const approvalFields = new URLSearchParams(payload);
+        approvalFields.delete('request_id');
+        approvalKey = approvalFields.toString();
+        previewOnly = operation.approval?.key !== approvalKey;
+        if (previewOnly) {
+            payload.set('merge_preview','1');
+        } else {
+            payload.set('items',JSON.stringify(itemFields.map(item => ({...item,
+                preview_token:operation.approval.tokens.get(item.path) || ''}))));
+        }
+    }
+    const queued = action === 'delete' || fields.get('run_mode') === 'background' || policy !== 'abort';
     if (queued) {
         const values = new URLSearchParams(payload);
         values.delete('request_id');
@@ -397,6 +422,23 @@ document.getElementById('advanced-form').addEventListener('submit', async event 
     operationStatus.textContent = FilmBaz.t("در حال پردازش…");
     try {
         const result = await json('actions.php',{method:'POST',body:payload,headers:{ Accept:'application/json' }});
+        if (previewOnly) {
+            const tokens = new Map();
+            const preview = node('ul','');
+            for (const row of result.previews || []) {
+                if (row.preview_token) tokens.set(row.source,row.preview_token);
+                const summary = row.summary;
+                let detail = row.message || FilmBaz.t("نام مقصد آزاد است.");
+                if (summary) {
+                    detail = FilmBaz.t("فایل تازه {p0} · جایگزینی {p1} · عبور {p2} · نام تازه {p3} · تعارض نوع {p4} · بایت کپی {p5}",
+                        {p0:summary.add,p1:summary.replace,p2:summary.skip,p3:summary.keep,p4:summary.conflict,p5:summary.copy_bytes});
+                }
+                node('li',`${row.source} — ${detail}`,preview);
+            }
+            operationStatus.replaceChildren(node('p',FilmBaz.t("پیش‌نمایش تعارض. برای ثبت کار دوباره تأیید کنید.")),preview);
+            operation.approval = {key:approvalKey,tokens};
+            return;
+        }
         const outcomes = {success:FilmBaz.t("موفق"), queued:FilmBaz.t("ثبت در صف"), failed:FilmBaz.t("ناموفق"), rejected:FilmBaz.t("رد شد"), conflict:FilmBaz.t("تعارض"), busy:FilmBaz.t("مشغول"), recovery_required:FilmBaz.t("نیازمند بازیابی"), not_run:FilmBaz.t("اجرا نشد")};
         operationStatus.textContent = result.message;
         if (result.results) {

@@ -283,12 +283,12 @@ class BrowserTest(unittest.TestCase):
         for key in ("cron", "cli", "http_access", "large_files"):
             self.assertEqual(checked[key], "UNKNOWN", (key, checked[key]))
         for key in ("state_directory_publication", "download_directory_publication", "state_zip_round_trip"):
-            self.assertIn(checked[key], ("SUPPORTED", "UNSUPPORTED", "UNKNOWN"))
+            self.assertIn(checked[key], ("SUPPORTED", "SUPPORTED WITH LIMITATIONS", "UNSUPPORTED", "UNKNOWN"))
         self.assertEqual(report["acceptance_budget"]["network_bytes"], 0)
         directory = report["directory_capability"]
         self.assertEqual(directory["runtime"]["context"], "web")
         self.assertEqual(directory["other_context"], "NOT TESTED")
-        self.assertFalse(directory["runtime"]["incremental_directory_publication"])
+        self.assertTrue(directory["runtime"]["incremental_directory_publication"])
         self.assertIn("atomic_directory_publication", directory["volumes"]["download"])
         if os.name == 'nt':
             self.assertEqual(checked["download_directory_publication"], "SUPPORTED")
@@ -392,6 +392,55 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
         self.assertEqual((self.h.downloads / 'worker-target' / 'fixture.mkv').read_bytes(), contents)
         self.assertFalse((self.h.downloads / 'worker-source').exists())
+
+    def test_batch_merge_preview_and_confirmation(self):
+        session, _, csrf = self.signed_in()
+        names = ('A', 'B')
+        for name in names:
+            source = self.h.downloads / name
+            target = self.h.downloads / 'output' / name
+            source.mkdir()
+            target.mkdir(parents=True)
+            (source / 'conflict.mkv').write_bytes(b'new')
+            (target / 'conflict.mkv').write_bytes(b'old')
+            (target / 'unique.mkv').write_bytes(b'preserved')
+        program = '''
+            require 'bootstrap.php';
+            define('DOWNLOAD_DIR', realpath(FILMBAZ['download_dir']));
+            require 'downloadFileManager/lib/functions.php';
+            echo json_encode(array_map(static fn(string $path): array => [
+                'path' => $path,
+                'guard' => managerGuard($path, FileManagerState::identity(managerEntry($path)), $argv[1]),
+            ], array_slice($argv, 2)));
+        '''
+        items = json.loads(subprocess.check_output([transfer.PHP, '-r', program, '--', csrf, *names],
+                                                  cwd=transfer.ROOT, env=self.h.env, timeout=60))
+        fields = {'csrf': csrf, 'action': 'bulk_copy', 'target_path': 'output', 'conflict_policy': 'merge_overwrite'}
+
+        def request(**extra):
+            body = urllib.parse.urlencode(fields | {'request_id': secrets.token_hex(16),
+                                                     'items': json.dumps(items)} | extra).encode()
+            req = urllib.request.Request(self.url + 'downloadFileManager/actions.php', data=body,
+                                         headers={'Accept': 'application/json'})
+            with session.open(req, timeout=60) as response:
+                return response.status, json.load(response)
+
+        status, preview = request(merge_preview='1')
+        self.assertEqual(status, 200)
+        for item, result in zip(items, preview['previews']):
+            self.assertEqual(result['summary']['replace'], 1)
+            item['preview_token'] = result['preview_token']
+        self.assertEqual((self.h.downloads / 'output/A/conflict.mkv').read_bytes(), b'old')
+        status, queued = request()
+        self.assertEqual(status, 202)
+        for row in queued['results']:
+            self.assertEqual(row['status'], 'queued')
+            subprocess.run([transfer.PHP, str(transfer.ROOT / 'worker.php'), '--file-operations-only',
+                            '--operation=' + row['operation_id'], '--steps=12', '--budget=35'],
+                           cwd=transfer.ROOT, env=self.h.env, timeout=120, check=True, capture_output=True)
+        for name in names:
+            self.assertEqual((self.h.downloads / 'output' / name / 'conflict.mkv').read_bytes(), b'new')
+            self.assertEqual((self.h.downloads / 'output' / name / 'unique.mkv').read_bytes(), b'preserved')
 
     def chrome_session(self):
         if not OPTIONS.chrome:

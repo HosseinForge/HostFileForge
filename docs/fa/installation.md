@@ -4,7 +4,7 @@
 |---|---|
 | حداقل معماری | PHP ۸.۱. برای انتقال از PHP ۶۴ بیتی با cURL استفاده کنید. |
 | هدف ماتریس بتا | PHP ۸.۳، ۸.۴ و ۸.۵ روی Windows و Ubuntu. |
-| قابلیت اختیاری | Fileinfo برای رسانه، ZipArchive/libzip برای ZIP و FFI یا Helper تأییدشده برای انتشار پوشه در Linux. هر SAPI و Volume مقصد را جداگانه بررسی کنید. |
+| قابلیت اختیاری | Fileinfo برای رسانه، ZipArchive/libzip برای ZIP و FFI یا Helper تأییدشده برای انتشار اتمیک Strict در Linux. حالت Standard به این دو قابلیت Native نیاز ندارد. |
 
 [راهنمای عملیات پوشه](directory-operations.md) نصب Helper اختیاری و بازیابی را توضیح می‌دهد.
 

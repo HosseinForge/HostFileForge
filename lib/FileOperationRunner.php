@@ -62,7 +62,11 @@ final class FileOperationRunner
             }
             // A slice either makes durable progress or yields. No background transfer runs under a tree lock.
             if ($this->job['cancel_requested'] ?? false) {
-                $this->cancel();
+                if ($this->job['phase'] === 'merge') {
+                    $this->merge()->step(true);
+                } else {
+                    $this->cancel();
+                }
             } else {
                 $this->advance();
             }
@@ -105,11 +109,17 @@ final class FileOperationRunner
 
     private function advance(): void
     {
+        $merge = $this->job['phase'] === 'merge' ? $this->merge() : null;
         while (microtime(true) < $this->deadline && $this->job['state'] === 'running') {
             if ($this->applyControl()) {
                 return;
             }
             switch ($this->job['phase']) {
+                case 'merge':
+                    if ($merge === null || !$merge->step()) {
+                        return;
+                    }
+                    break;
                 case 'prepare':
                 case 'inventory':
                     $this->prepareDirectoryPublisher();
@@ -146,10 +156,32 @@ final class FileOperationRunner
         }
     }
 
+    private function merge(): DirectoryMergeExecution
+    {
+        if (!isset($this->detail['merge'], $this->job['conflict_policy'])) {
+            throw FileOperationStore::error();
+        }
+        $progress = FileOperationStore::mergeProgress($this->root, $this->job['id'], $this->detail['merge']);
+        return new DirectoryMergeExecution($this->job, $this->detail, $progress, $this->stage, $this->deadline,
+            function (array $state): void {
+                $started = hrtime(true);
+                FileOperationStore::saveMergeProgress($this->root, $this->job['id'], $state);
+                $this->timing('journal_ms', $started);
+                $this->save();
+            }, $this->tree(...), $this->point(...), function (string $source, string $target): void {
+                $path = $this->job['source'] . ($source === '' ? '' : '/' . $source);
+                foreach ($this->detail['history'] as $reference) {
+                    if ($reference['path'] === $path) {
+                        $this->updateHistory(new ProgressManager(), $reference, $target);
+                    }
+                }
+            });
+    }
+
     private function prepareDirectoryPublisher(): void
     {
         if ($this->job['directory'] && $this->target !== null) {
-            $this->directoryPublisher ??= new DirectoryPublication();
+            $this->directoryPublisher ??= new DirectoryPublication($this->detail['directory_mode'] ?? 'strict');
             $this->directoryPublisher->requireTarget($this->target);
         }
     }
@@ -363,7 +395,7 @@ final class FileOperationRunner
         });
     }
 
-    private function updateHistory(ProgressManager $progress, array $reference): void
+    private function updateHistory(ProgressManager $progress, array $reference, ?string $resolved = null): void
     {
         $download = $progress->read($reference['uid']);
         if ($download === null || $download['status'] !== 'completed' || ($download['instance'] ?? null) !== $reference['instance']) {
@@ -377,7 +409,7 @@ final class FileOperationRunner
         if ($this->job['destination'] !== null) {
             $original = $this->job['source'] ?? FileOperationStore::header($this->root, $this->job['trash_id'])['source'];
             $tail = array_slice(explode('/', $reference['path']), substr_count($original, '/') + 1);
-            $path = $this->job['destination'] . ($tail === [] ? '' : '/' . implode('/', $tail));
+            $path = $resolved ?? ($this->job['destination'] . ($tail === [] ? '' : '/' . implode('/', $tail)));
             $current = ProgressManager::publicationIdentity(managerEntry($path, false, true));
             if (!$this->detail['copy_payload'] && $current !== $reference['identity']) {
                 throw self::conflict('fm_history_identity', 'فایل مقصد با سابقهٔ دانلود مطابقت ندارد.');

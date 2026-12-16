@@ -72,6 +72,9 @@ try {
     $result = match ($action) {
         'enqueue' => FileOperationQueue::enqueue($argv[3], ($argv[4] ?? '') ?: null,
             ($argv[5] ?? '') ?: null, '', '', ($argv[6] ?? '') ?: null, ($argv[7] ?? '') ?: null),
+        'merge-preview' => FileOperationQueue::preview($argv[3], $argv[4], $argv[5], $argv[6], 'fixture'),
+        'merge-enqueue' => FileOperationQueue::enqueue($argv[3], $argv[4], $argv[5], csrf: 'fixture',
+            conflictPolicy: $argv[6], previewToken: $argv[7]),
         'overview' => FileOperationQueue::overview(),
         'directory-publication' => probeDirectoryPublication($fixture),
         'control' => FileOperationQueue::control($argv[3], $argv[4]),

@@ -32,6 +32,8 @@ require_once __DIR__ . '/lib/OptimizerMonitor.php';
 require_once __DIR__ . '/lib/FileManagerState.php';
 require_once __DIR__ . '/lib/DirectoryNativeProcess.php';
 require_once __DIR__ . '/lib/DirectoryPublication.php';
+require_once __DIR__ . '/lib/DirectoryMergePlan.php';
+require_once __DIR__ . '/lib/DirectoryMergeExecution.php';
 require_once __DIR__ . '/lib/FileOperationStore.php';
 require_once __DIR__ . '/lib/FileOperationPayload.php';
 require_once __DIR__ . '/lib/FileOperationRunner.php';

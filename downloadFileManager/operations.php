@@ -40,6 +40,8 @@ const QUEUE_REPORT_FIELDS = [
     'bytes','total_bytes','committed_bytes','processed_bytes','verified_bytes','reprocessed_bytes',
     'total_files','processed_files','successful_files','failed_files','checkpoint_count','attempts','retries','reason',
     'copy_ms','verify_ms','fsync_ms','journal_ms','lock_ms','peak_memory_bytes',
+    'conflict_policy','metadata_bytes','processed_entries','remaining_entries','merged_directories',
+    'replaced_files','skipped_files','renamed_conflicts','type_conflicts',
 ];
 
 $method = request_string($_SERVER, 'REQUEST_METHOD');
@@ -425,11 +427,13 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
     $lastError = $job['reason'] ?? null;
     if ($lastError === 'fm_directory_noreplace') {
         $lastError = t(FileManagerOperations::DIRECTORY_PUBLICATION_UNAVAILABLE);
+    } elseif ($lastError === 'fm_merge_changed') {
+        $lastError = t('مسیر یا هویت یکی از اعضای ادغام تغییر کرده و به بررسی نیاز دارد.');
     }
     $title = t(QUEUE_TYPES[$job['type']] ?? 'عملیات فایل');
     $canStep = in_array($state, ['queued','running','retry_wait'], true);
     $canCancel = in_array($state, ['queued','running','retry_wait','paused','recovery_required'], true)
-        && in_array($phase, ['prepare','inventory','transfer','ready'], true) && empty($job['cancel_requested']);
+        && in_array($phase, ['prepare','inventory','transfer','ready','merge'], true) && empty($job['cancel_requested']);
     ?>
     <article class="queue-card" data-queue-id="<?= e($id) ?>" data-state="<?= e($state) ?>" data-phase="<?= e($phase) ?>"
              data-bytes="<?= $processed ?>" data-total="<?= $total ?>" data-rate-bytes="<?= $rateBytes ?>">
@@ -442,6 +446,14 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
             <?php if (is_string($source)): ?><div><dt><?= th('مبدأ') ?></dt><dd><bdi><?= e($source) ?></bdi></dd></div><?php endif; ?>
             <?php if (is_string($job['destination'] ?? null)): ?><div><dt><?= th('مقصد') ?></dt><dd><bdi><?= e($job['destination']) ?></bdi></dd></div><?php endif; ?>
         </dl>
+        <?php if (isset($job['conflict_policy'])): ?>
+        <dl class="queue-metrics">
+            <div><dt><?= th('سیاست تعارض') ?></dt><dd><bdi><?= e($job['conflict_policy']) ?></bdi></dd></div>
+            <div><dt><?= th('بایت منتقل‌شده با تغییر متادیتا') ?></dt><dd><?= e((string)($job['metadata_bytes'] ?? 0)) ?></dd></div>
+            <div><dt><?= th('اعضای بررسی‌شده') ?></dt><dd><?= e((string)($job['processed_entries'] ?? 0)) ?></dd></div>
+            <div><dt><?= th('تعارض نوع عضو') ?></dt><dd><?= e((string)($job['type_conflicts'] ?? 0)) ?></dd></div>
+        </dl>
+        <?php endif; ?>
         <?php if ($percent !== null): ?>
             <div class="queue-progress"><progress value="<?= $percent ?>" max="100" aria-label="<?= th('پیشرفت انتقال داده') ?>"></progress><bdi><?= I18n::number($percent, 1) ?><?= th('٪') ?></bdi></div>
         <?php endif; ?>

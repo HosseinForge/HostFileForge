@@ -50,20 +50,33 @@ jobs:
       - name: Loopback transfer and directory operations
         run: |
           python tests/browser.py BrowserTest.test_fresh_storage_installation BrowserTest.test_directory_publication_web_worker_and_error_message BrowserTest.test_hosting_diagnostics_exports_and_probes
+          python tests/browser.py BrowserTest.test_batch_merge_preview_and_confirmation
           python tests/file_operations_persistent.py DurableOperations.test_persistent_directory_copy_move_trash_restore DurableOperations.test_metadata_move_and_restart_after_publication DurableOperations.test_directory_conflict_during_publication
       - name: FFI directory publication
         run: python tests/file_operations_persistent.py DurableOperations.test_directory_publication_without_replacement DurableOperations.test_linux_disabled_ffi_stops_directory_copy_before_transfer
       - name: Linux helper with FFI unavailable
         if: runner.os == 'Linux'
         run: bash tests/directory_helper_container.sh
+      - name: Linux directory operations with PHP only
+        if: runner.os == 'Linux'
+        run: |
+          wrapper=$(mktemp -d)
+          real_php=$(command -v php)
+          printf '#!/usr/bin/env bash\nexec %q -d ffi.enable=false -d disable_functions=proc_open,exec,shell_exec,system,passthru,popen "$@"\n' "$real_php" > "$wrapper/php"
+          chmod 700 "$wrapper/php"
+          export PATH="$wrapper:$PATH" TEST_PHP="$wrapper/php" HOSTFILEFORGE_DIRECTORY_MODE=standard HFF_TEST_PHP_ONLY=1
+          php -r 'if (function_exists("proc_open") || function_exists("exec") || function_exists("shell_exec") || function_exists("system") || function_exists("passthru") || function_exists("popen")) exit(1); try { FFI::cdef("int renameat2(int,const char*,int,const char*,unsigned int);"); exit(1); } catch (Throwable $unavailable) {}'
+          python tests/file_operations_persistent.py DurableOperations.test_persistent_directory_copy_move_trash_restore DurableOperations.test_metadata_inventory_small_tree_and_bounded_rejection DurableOperations.test_merge_policies_and_copy_independence DurableOperations.test_merge_move_crash_and_stale_preview DurableOperations.test_merge_type_conflicts_and_single_file_keep_both
+          python tests/media_library.py MediaLibraryTest.test_zip_roundtrip_and_limits MediaLibraryTest.test_extract_recovers_after_directory_publication MediaLibraryTest.test_batch_rename_and_undo
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 6a7e164dbed2c51d4ef2ee71cbfc6dad83a662ce
+          ref: f72efa9a308a68b45910f366403fe7dc0869d27e
           path: .ci-baseline
           persist-credentials: false
       - name: Shared writers and existing state
         run: |
           python tests/file_operations_persistent.py DurableOperations.test_downloader_reservations_aliases_and_destination_conflict DurableOperations.test_source_disappearing_and_mutated_directory
+          python tests/file_operations_persistent.py DurableOperations.test_merge_policies_and_copy_independence DurableOperations.test_merge_move_crash_and_stale_preview DurableOperations.test_merge_type_conflicts_and_single_file_keep_both
           python tests/uploads.py --baseline-root .ci-baseline UploadTests.test_shared_reservations_and_destination_race UploadTests.test_upgrade_preserves_prior_operations_and_partial
           python tests/media_library.py --baseline-root .ci-baseline MediaLibraryTest.test_batch_rename_and_undo MediaLibraryTest.test_extract_recovers_after_directory_publication MediaLibraryTest.test_upgrade_preserves_prior_upload_and_jobs
           python tests/file_manager.py Web.test_package_smoke_completed_history_and_reuse

@@ -147,7 +147,7 @@ final class MediaRename
         $root = FileOperationStore::root();
         $header = $root === null ? null : FileOperationStore::header($root, $original);
         if ($header === null || !in_array($header['state'], ['completed', 'partially_completed'], true)
-            || !in_array($header['type'], ['media-rename', 'move'], true)) {
+            || isset($header['conflict_policy']) || !in_array($header['type'], ['media-rename', 'move'], true)) {
             throw new JobError('media_undo', 'عملیات قابل بازگردانی پیدا نشد.', 422);
         }
         $rows = [];

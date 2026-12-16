@@ -19,8 +19,11 @@ touch_session();
 $requested = request_string($_POST, 'action');
 $advanced = $requested === 'mkdir' || str_starts_with($requested, 'bulk_');
 $mode = request_string($_POST, 'run_mode');
+$policy = request_string($_POST, 'conflict_policy') ?: 'abort';
+$preview = request_string($_POST, 'merge_preview') === '1';
 $queued = in_array($requested, ['delete', 'bulk_delete'], true)
-    || ($mode === 'background' && in_array($requested, ['copy', 'move', 'bulk_copy', 'bulk_move'], true));
+    || (($mode === 'background' || $policy !== 'abort' || $preview)
+        && in_array($requested, ['copy', 'move', 'bulk_copy', 'bulk_move'], true));
 $requestId = request_string($_POST, 'request_id');
 $repeated = false;
 if ($advanced && !$queued && preg_match('/\A[a-f0-9]{32}\z/D', $requestId)) {
@@ -33,7 +36,8 @@ $current = '';
 $statusCode = 200;
 
 try {
-    $keys = ['csrf', 'action', 'item_path', 'current_path', 'target_path', 'new_name', 'item_guard', 'operation_id', 'items', 'request_id', 'run_mode'];
+    $keys = ['csrf', 'action', 'item_path', 'current_path', 'target_path', 'new_name', 'item_guard', 'operation_id',
+        'items', 'request_id', 'run_mode', 'conflict_policy', 'merge_preview', 'preview_token'];
     $bodyLimit = $advanced ? 65536 : 16384;
     if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > $bodyLimit) {
         throw new JobError('fm_large_request', t('اندازهٔ درخواست از حد مجاز بیشتر است.'), 413);
@@ -59,6 +63,10 @@ try {
     }
     $current = safeRelativePathFromRequest('current_path');
     $action = request_string($_POST, 'action');
+    DirectoryMergePlan::requirePolicy(str_starts_with($action, 'bulk_') ? substr($action, 5) : $action, $policy);
+    if ($preview && !in_array($action, ['copy', 'move', 'bulk_copy', 'bulk_move'], true)) {
+        throw new JobError('fm_conflict_policy', 'سیاست تعارض برای این عملیات معتبر نیست.', 422);
+    }
     if (($advanced || $requestId !== '') && ($repeated || !preg_match('/\A[a-f0-9]{32}\z/D', $requestId))) {
         throw new JobError('fm_repeated', t('درخواست تکراری یا نامعتبر است. وضعیت فعلی را بازخوانی کنید.'), 409);
     }
@@ -74,7 +82,7 @@ try {
         $result = $operations->createDirectory($name === '' || $parent === '' ? $name : $parent . '/' . $name);
     } elseif (str_starts_with($action, 'bulk_')) {
         $result = FileManagerBatch::run($action, request_string($_POST, 'items'),
-            safeRelativePathFromRequest('target_path'), $csrf, $queued, $requestId);
+            safeRelativePathFromRequest('target_path'), $csrf, $queued, $requestId, $policy, $preview);
     } else {
         $source = safeRelativePathFromRequest('item_path');
         $base = basename($source);
@@ -85,16 +93,23 @@ try {
             default => throw new JobError('fm_action', t('عملیات مدیریت فایل معتبر نیست.'), 400),
         };
         $guard = request_string($_POST, 'item_guard');
-        if ($queued) {
+        if ($preview) {
+            if ($destination === null) {
+                throw new JobError('fm_conflict_policy', 'سیاست تعارض برای این عملیات معتبر نیست.', 422);
+            }
+            $result = ['status' => 'preview', 'message' => t('پیش‌نمایش تعارض')]
+                + FileOperationQueue::preview($action, $source, $destination, $policy, $csrf);
+        } elseif ($queued) {
             $job = FileOperationQueue::enqueue($action === 'delete' ? 'trash' : $action, $source, $destination,
-                $guard, $csrf, requestId: $requestId === '' ? null : $requestId);
+                $guard, $csrf, requestId: $requestId === '' ? null : $requestId, conflictPolicy: $policy,
+                previewToken: request_string($_POST, 'preview_token'));
             $result = ['status'=>'queued', 'operation_id'=>$job['id'], 'message'=>t('عملیات در صف ثبت شد.')];
         } else {
             $result = $operations->run($action, $source, $destination, $guard, $csrf);
         }
     }
     $statusCode = match ($result['status']) {
-        'success' => 200,
+        'success', 'preview' => 200,
         'queued' => 202,
         'partial' => $queued ? 202 : 409,
         default => 409,
@@ -103,7 +118,7 @@ try {
     $reason = $failure instanceof JobError ? $failure->reason : 'fm_internal';
     $result = ['status' => match ($reason) {
         'busy' => 'busy', 'fm_recovery', 'fm_journal', 'fm_recovery_required' => 'recovery_required',
-        'fm_exists', 'fm_job_conflict', 'fm_stale', 'fm_reserved' => 'conflict', default => 'rejected',
+        'fm_exists', 'fm_job_conflict', 'fm_stale', 'fm_reserved', 'fm_merge_stale', 'fm_merge_target' => 'conflict', default => 'rejected',
     }, 'reason' => $reason, 'recovery_required' => in_array($reason, ['fm_recovery', 'fm_journal', 'fm_recovery_required'], true),
         'message' => $failure instanceof JobError ? $failure->getMessage() : t('اجرای عملیات فایل کامل نشد.')];
     $statusCode = $failure instanceof JobError ? $failure->httpStatus : 503;

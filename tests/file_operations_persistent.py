@@ -32,7 +32,10 @@ class DurableOperations(unittest.TestCase):
         self.call('overview')
 
     def command(self, *args):
-        return [transfer.PHP, '-d', 'memory_limit=64M', '-d', 'max_execution_time=0',
+        restricted = (['-d', 'ffi.enable=false', '-d',
+                       'disable_functions=proc_open,exec,shell_exec,system,passthru,popen']
+                      if os.environ.get('HFF_TEST_PHP_ONLY') else [])
+        return [transfer.PHP, *restricted, '-d', 'memory_limit=64M', '-d', 'max_execution_time=0',
                 str(DRIVER), str(transfer.ROOT), *map(str, args)]
 
     def call(self, *args, rejected=False, ffi=None):
@@ -353,6 +356,7 @@ class DurableOperations(unittest.TestCase):
 
     @unittest.skipUnless(platform.system() == 'Linux', 'requires PHP on Linux')
     def test_linux_disabled_ffi_stops_directory_copy_before_transfer(self):
+        self.h.env['HOSTFILEFORGE_DIRECTORY_MODE'] = 'strict'
         self.assertEqual(self.call('directory-publication', ffi='false', rejected=True), 'fm_directory_noreplace')
         source = self.root / 'disabled-ffi-source'
         source.mkdir()
@@ -370,6 +374,8 @@ class DurableOperations(unittest.TestCase):
         self.assertEqual((source / 'fixture.mkv').read_bytes(), b'optional FFI fixture')
 
     def test_metadata_move_and_restart_after_publication(self):
+        if platform.system() == 'Linux' and not os.environ.get('HFF_TEST_PHP_ONLY'):
+            self.h.env['HOSTFILEFORGE_DIRECTORY_MODE'] = 'strict'
         source, target = self.root / 'before-move', self.root / 'after-move'
         source.mkdir()
         for index in range(32):
@@ -421,6 +427,113 @@ class DurableOperations(unittest.TestCase):
         self.assertEqual(target.stat().st_ino, existing)
         self.assertEqual(list(target.iterdir()), [])
         self.assertEqual(self.offset(job), 0)
+
+    def test_merge_policies_and_copy_independence(self):
+        for policy in ('merge_overwrite', 'merge_skip', 'merge_newer', 'merge_keep_both'):
+            with self.subTest(policy=policy):
+                source, target = self.root / (policy + '-source'), self.root / (policy + '-target')
+                (source / 'Series').mkdir(parents=True)
+                (target / 'Series').mkdir(parents=True)
+                (source / 'empty').mkdir()
+                original_inode = target.stat().st_ino
+                first = source / 'Series' / 'قسمت 1.mkv'
+                existing = target / 'Series' / first.name
+                first.write_bytes(b'new content')
+                existing.write_bytes(b'old content')
+                os.utime(first, (1700000100, 1700000100))
+                os.utime(existing, (1700000000, 1700000000))
+                (source / 'Series' / 'fresh.mkv').write_bytes(b'fresh content')
+                (target / 'untouched.mkv').write_bytes(b'keep me')
+                self.assertEqual(self.queue('copy', source.name, target.name, rejected=True), 'fm_exists')
+                args = ('copy', source.name, target.name, policy)
+                preview = self.call('merge-preview', *args)
+                job = self.call('merge-enqueue', *args, preview['preview_token'])
+                state = self.finish(job['id'], 'partially_completed' if policy == 'merge_skip' else 'completed')
+                self.assertEqual((target / 'untouched.mkv').read_bytes(), b'keep me')
+                self.assertEqual(target.stat().st_ino, original_inode)
+                self.assertTrue((target / 'empty').is_dir())
+                independent = target / 'Series' / 'fresh.mkv'
+                self.assertEqual(hashlib.sha256(independent.read_bytes()).digest(), hashlib.sha256(b'fresh content').digest())
+                self.assertNotEqual(independent.stat().st_ino, (source / 'Series' / 'fresh.mkv').stat().st_ino)
+                independent.write_bytes(b'changed copy')
+                self.assertEqual((source / 'Series' / 'fresh.mkv').read_bytes(), b'fresh content')
+                if policy == 'merge_keep_both':
+                    self.assertEqual((target / 'Series' / 'قسمت 1 (1).mkv').read_bytes(), b'new content')
+                    self.assertEqual(state['renamed_conflicts'], 1)
+                self.assertEqual(existing.read_bytes(), b'old content' if policy in ('merge_keep_both', 'merge_skip')
+                                 else b'new content')
+
+    def test_merge_move_crash_and_stale_preview(self):
+        source, target = self.root / 'merge-from', self.root / 'merge-to'
+        source.mkdir()
+        target.mkdir()
+        original = source / 'replace.mkv'
+        destination = target / original.name
+        original.write_bytes(b'verified source')
+        destination.write_bytes(b'old target')
+        inode = original.stat().st_ino
+        (target / 'untouched.mkv').write_bytes(b'keep')
+        args = ('move', source.name, target.name, 'merge_overwrite')
+        old = self.call('merge-preview', *args)['preview_token']
+        destination.write_bytes(b'new old target')
+        self.assertEqual(self.call('merge-enqueue', *args, old, rejected=True), 'fm_merge_stale')
+        token = self.call('merge-preview', *args)['preview_token']
+        job = self.call('merge-enqueue', *args, token)
+        self.crash(job['id'], 'merge_after_replacement_intent')
+        self.assertEqual(destination.read_bytes(), b'new old target')
+        self.crash(job['id'], 'merge_after_publish')
+        self.assertTrue(original.exists())
+        self.assertEqual(destination.read_bytes(), b'verified source')
+        state = self.finish(job['id'])
+        self.assertFalse(source.exists())
+        self.assertEqual(destination.stat().st_ino, inode)
+        self.assertEqual(self.offset(state), 0)
+        self.assertEqual(state['metadata_bytes'], len(b'verified source'))
+        self.assertEqual((target / 'untouched.mkv').read_bytes(), b'keep')
+
+    def test_merge_type_conflicts_and_single_file_keep_both(self):
+        source, target = self.root / 'typed-source', self.root / 'typed-target'
+        (source / 'blocked.mkv').mkdir(parents=True)
+        target.mkdir()
+        (source / 'blocked.mkv' / 'nested.mkv').write_bytes(b'keep nested source')
+        (target / 'blocked.mkv').write_bytes(b'keep conflicting file')
+        (source / 'fresh.mkv').write_bytes(b'new')
+        args = ('move', source.name, target.name, 'merge_overwrite')
+        approval = self.call('merge-preview', *args)
+        job = self.call('merge-enqueue', *args, approval['preview_token'])
+        result = self.finish(job['id'], 'partially_completed')
+        self.assertEqual(result['type_conflicts'], 2)
+        self.assertEqual((source / 'blocked.mkv' / 'nested.mkv').read_bytes(), b'keep nested source')
+        self.assertEqual((target / 'blocked.mkv').read_bytes(), b'keep conflicting file')
+        self.assertEqual((target / 'fresh.mkv').read_bytes(), b'new')
+        first, second = self.root / 'first.mkv', self.root / 'second.mkv'
+        first.write_bytes(b'first version')
+        second.write_bytes(b'original')
+        args = ('copy', first.name, second.name, 'merge_keep_both')
+        job = self.call('merge-enqueue', *args, self.call('merge-preview', *args)['preview_token'])
+        self.assertEqual(self.queue('copy', first.name, 'second (1).mkv', rejected=True), 'destination_busy')
+        self.finish(job['id'])
+        self.assertEqual(second.read_bytes(), b'original')
+        self.assertEqual((self.root / 'second (1).mkv').read_bytes(), first.read_bytes())
+
+    @unittest.skipUnless(platform.system() == 'Linux', 'Linux scalability observation')
+    def test_metadata_inventory_small_tree_and_bounded_rejection(self):
+        source = self.root / 'many-files'
+        source.mkdir()
+        for index in range(1000):
+            (source / f'entry-{index:05}.mkv').touch()
+        original_inode = source.stat().st_ino
+        job = self.finish(self.queue('move', source.name, 'moved-files')['id'])
+        self.assertEqual((self.root / 'moved-files').stat().st_ino, original_inode)
+        self.assertEqual(self.offset(job), 0)
+        self.evidence('metadata_move_many_entries', entries=1001, committed_bytes=self.offset(job),
+                      inventory_ms=job.get('inventory_ms'), validation_ms=job.get('validation_ms'),
+                      publication_ms=job.get('publication_ms'))
+        for index in range(4096):
+            (self.root / 'moved-files' / f'extra-{index:05}.mkv').touch()
+        self.assertEqual(self.queue('move', 'moved-files', 'outside-budget', rejected=True), 'fo_inventory_limit')
+        self.assertFalse((self.root / 'outside-budget').exists())
+        self.evidence('metadata_inventory_limit', entries=5097, destination_intact=True)
 
     def test_persistent_directory_copy_move_trash_restore(self):
         source = self.root / 'publication-tree'

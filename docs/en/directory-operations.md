@@ -3,15 +3,20 @@
 | Environment | Directory publication |
 |---|---|
 | Windows | PHP's native Windows directory rename on the same volume. |
-| Linux with effective FFI | libc `renameat2` with `RENAME_NOREPLACE`. |
-| Linux without effective FFI | The optional HostFileForge helper can invoke the same kernel operation. |
-| Linux with neither backend | Operations that publish or relocate a directory are rejected. File-only operations and exclusive folder creation still use their usual primitives. |
+| Linux, standard mode | PHP local directory rename with a fresh destination check, path reservations and an identity journal. |
+| Linux, strict mode | The selected filesystem must support `RENAME_NOREPLACE` through effective FFI or the verified optional helper. |
 
-The destination filesystem must pass an isolated probe in the PHP process performing the operation. Existing empty directories are conflicts. Same-filesystem directory moves retain the directory and file inodes with zero file payload copied. A bind mount can return a cross-mount error even if device numbers match. The engine does not fall back to copying and removing a directory.
+The standard mode is the default and needs no FFI or process execution. Set `HOSTFILEFORGE_DIRECTORY_MODE=strict` in the private configuration to require an atomic no-replace primitive. The destination filesystem must pass an isolated probe in the publishing PHP process. A destination already observed before rename is a conflict. An external writer can race the standard mode check and create an empty directory that the OS then replaces. Select strict mode for that situation. Same-filesystem directory moves retain directory and file inodes with zero file payload copied. Bind mounts can reject a rename even when the device numbers match. Directory moves have no recursive copy/delete fallback.
 
 Persistent operations snapshot up to 4,096 entries, including the root, with a four-second inventory budget and a depth limit of 32. The Worker revalidates the snapshot before publication. Inventory and revalidation can dominate runtime even when the rename itself is quick. The operation retains its version-1 journal and reservations. Linux checks parent directory fsync separately. The Windows PHP stream API does not expose a directory handle for fsync.
 
-Publication of a complete tree uses an atomic namespace operation. A design based on exclusive `mkdir` followed by hard links exposes a partial tree and can leave ambiguous ownership after a crash. Incremental directory publication is unavailable.
+## Recursive merge and replacement
+
+Select a conflict policy in Copy or Move, review the server preview and confirm again to enqueue. The default `abort` rejects conflicts. `merge_overwrite` replaces matching files, `merge_skip` preserves them, `merge_newer` replaces only when the source has a strictly newer nonzero timestamp, and `merge_keep_both` reserves a distinct name. File/directory type conflicts are reported and destination-only entries remain. Ordinary Rename, Restore and ZIP extraction keep their own conflict checks.
+
+Merge publishes each member independently, so a partially published directory can be visible. Copy builds and verifies independent staged data before publication. Move uses hard links for files and detaches the old name after verifying publication. Replacement links the verified inode into a temporary sibling before renaming that sibling over the approved file. An external writer can race the final identity check. A directory created just before a crash can have ambiguous ownership. Recovery preserves that directory for review. Cancel can leave already published entries. Replacement backup and automatic Undo are unavailable for merges.
+
+Merged jobs keep the static plan in version-1 detail and the moving checkpoint in a separate private record. Allow active merges to finish, or resolve their recovery state, before rolling back to a build that predates this format. Back up files and state together.
 
 ## Optional Linux helper
 
@@ -24,7 +29,7 @@ sha256sum hff-directory
 
 Ask the provider to install the reviewed binary in a canonical absolute path owned by the system administrator, with administrator-owned parent directories. The binary and all ancestors must be inaccessible for writing by the Web and Worker accounts. Use normal execute/read permissions, such as `0555` for the binary. The helper requires no special privileges. It refuses root or mismatched real/effective identities. PHP requires 64-bit Linux, POSIX UID functions, and effective `proc_open` and related process functions. The helper needs a kernel and filesystem supporting `renameat2`.
 
-Set `HOSTFILEFORGE_DIRECTORY_HELPER` and `HOSTFILEFORGE_DIRECTORY_HELPER_SHA256` for the actual publishing SAPI. The first is the approved absolute path and the second is the lowercase 64-character digest from the reviewed build. Private PHP configuration can set `directory_helper` and `directory_helper_sha256`. The app uses argv without a shell, a restricted environment, discarded output and a one-second subprocess budget. A blocked kernel call can delay process reaping. An uncertain result is reconciled with journaled identities.
+Set `HOSTFILEFORGE_DIRECTORY_MODE=strict`, `HOSTFILEFORGE_DIRECTORY_HELPER` and `HOSTFILEFORGE_DIRECTORY_HELPER_SHA256` for the actual publishing SAPI. The path is the approved absolute path and the digest is the lowercase 64-character hash from the reviewed build. Private PHP configuration can set `directory_mode`, `directory_helper` and `directory_helper_sha256`. The app uses argv without a shell, a restricted environment, discarded output and a one-second subprocess budget. A blocked kernel call can delay process reaping. An uncertain result is reconciled with journaled identities.
 
 ## Diagnostics and recovery
 

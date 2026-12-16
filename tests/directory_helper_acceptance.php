@@ -40,7 +40,7 @@ mkdir($fixture, 0700);
 $helper = '/usr/local/bin/hff-directory';
 $digest = trim(file_get_contents('/app/helper.sha256'));
 $config = ['download_dir' => $fixture . '/download', 'state_dir' => $fixture . '/state', 'legacy_meta_dir' => null,
-    'require_https' => false, 'directory_helper' => $helper, 'directory_helper_sha256' => $digest];
+    'require_https' => false, 'directory_mode' => 'strict', 'directory_helper' => $helper, 'directory_helper_sha256' => $digest];
 file_put_contents($fixture . '/config.php', '<?php return ' . var_export($config, true) . ';');
 putenv('HOSTFILEFORGE_CONFIG=' . $fixture . '/config.php');
 require '/app/bootstrap.php';
