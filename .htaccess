@@ -1,0 +1,9 @@
+RewriteEngine On
+RewriteRule "(^|/)\." - [F,L]
+RewriteRule "^assets/site-branding/(?![a-z0-9][a-z0-9_-]*(?:/[a-z0-9][a-z0-9_-]*)*\.(?:png|jpe?g|webp|gif|ico)$)" - [F,L,NC]
+RewriteRule "^(?:lib|locales|tools|docs|tests|ops|templates|ftp-migration-kit|progress|meta|locks|logs|downloadFileManager/lib)(?:/|$)" - [F,L,NC]
+RewriteRule "^[^/]+\.(?:zip|log|json|flag)$" - [F,L,NC]
+
+<FilesMatch "(?i)^(?:config[^/]*\.php(?:\.[^/]*)?|bootstrap\.php|worker\.php|[^/]+\.env(?:\.[^/]*)?)$">
+    Require all denied
+</FilesMatch>

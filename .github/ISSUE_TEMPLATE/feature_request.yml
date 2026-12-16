@@ -1,0 +1,13 @@
+name: Feature request
+description: Suggest an improvement for FilmBazPro
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to accomplish?
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Desired behavior and constraints

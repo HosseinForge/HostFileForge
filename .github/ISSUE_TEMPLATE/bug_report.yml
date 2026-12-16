@@ -1,0 +1,16 @@
+name: Bug report
+description: Report a reproducible behavior with synthetic data
+body:
+  - type: input
+    id: version
+    attributes:
+      label: FilmBazPro version and environment
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and observed behavior
+      description: Remove private paths, credentials, data and URLs. Report security issues privately.
+    validations:
+      required: true

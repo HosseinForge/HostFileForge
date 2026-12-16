@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="HostFileForge">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#111827"/>
+  <path d="M12 25v-6a4 4 0 0 1 4-4h13l6 6h13a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4V25Z" fill="none" stroke="#38BDF8" stroke-linejoin="round" stroke-width="3"/>
+  <path d="M22 30h19m-5-5 5 5-5 5m6 6H23m5-5-5 5 5 5" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
+</svg>

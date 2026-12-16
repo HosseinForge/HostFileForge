@@ -1,0 +1,10 @@
+{
+  "name": "HostFileForge",
+  "version": "v0.9.0-beta.1",
+  "author": "HosseinForge",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 HosseinForge",
+  "subtitle": "Unified Server File Operations Platform",
+  "slogan": "Manage. Download. Upload. Transfer. Automate.",
+  "proposed_repository": "https://github.com/HosseinForge/HostFileForge"
+}

@@ -1,0 +1,64 @@
+name: HostFileForge checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        php: ['8.3', '8.4', '8.5']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, fileinfo, zip, ffi
+          ini-values: ffi.enable=true
+          tools: phpstan:2.1
+          coverage: none
+      - name: PHP and JavaScript syntax
+        run: |
+          python - <<'PY'
+          import subprocess
+          for tool, option, paths in (('php', '-l', ('*.php',)), ('node', '--check', ('*.js', '*.cjs'))):
+              files = subprocess.check_output(['git', 'ls-files', '-z', *paths]).decode().split('\0')
+              for file in filter(None, files):
+                  subprocess.run([tool, option, file], check=True)
+          PY
+      - name: PHPStan Level 3
+        run: phpstan analyse --level=3 --no-progress lib bootstrap.php config.php login.php locale.php downloadFileManager worker.php hosting-diagnostics.php api.php logout.php optimizer.php remote-downloader.php templates tools/setup-password.php
+      - name: Locale parity, configuration and security regression
+        run: |
+          python tests/mission07.py Configuration Localization.test_preferences_and_authentication_rotation Localization.test_invalid_cookie_and_fail_closed EnvironmentWeb.test_web_cli_and_environment_exclusion
+          python tests/branding.py
+          node tests/hash_vectors.js
+      - name: Loopback transfer and directory operations
+        run: |
+          python tests/browser.py BrowserTest.test_fresh_storage_installation
+          python tests/file_operations_persistent.py DurableOperations.test_persistent_directory_copy_move_trash_restore
+      - name: FFI directory publication
+        run: python tests/file_operations_persistent.py DurableOperations.test_directory_publication_without_replacement DurableOperations.test_linux_disabled_ffi_stops_directory_copy_before_transfer
+      - name: ZIP runtime
+        run: python tests/media_library.py MediaLibraryTest.test_zip_roundtrip_and_limits
+      - name: Release archives, Markdown links and credential scan
+        run: |
+          mkdir -p .ci-output
+          python ops/package_release.py --output .ci-output/HostFileForge_Release.zip --manifest .ci-output/RELEASE_MANIFEST.json
+          python ops/package_release.py --public --output .ci-output/HostFileForge_Public_Source.zip --manifest .ci-output/PUBLIC_SOURCE_MANIFEST.json
+          python -m zipfile -t .ci-output/HostFileForge_Release.zip
+          python -m zipfile -t .ci-output/HostFileForge_Public_Source.zip

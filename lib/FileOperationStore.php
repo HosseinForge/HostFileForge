@@ -1,0 +1,331 @@
+<?php
+declare(strict_types=1);
+
+/** Private queue records. Small headers double as durable path reservations. */
+final class FileOperationStore
+{
+    public const ACTIVE_LIMIT = 32;
+    public const HISTORY_LIMIT = 160;
+    private const DETAIL_LIMIT = 8388608;
+    private const HEADER_LIMIT = 16384;
+
+    public static function root(bool $create = false): ?string
+    {
+        $root = rtrim(FILMBAZ['state_dir'], '/\\') . '/file-manager/durable';
+        if (!$create && !self::exists($root)) {
+            return null;
+        }
+        $root = FileManagerState::root() . '/durable';
+        $parts = ['', '/jobs', '/staging', '/trash'];
+        if ($create && !self::exists($root)) {
+            // Only writers holding download-tree initialize this private layout.
+            $initializing = $root . '-initializing';
+            foreach ($parts as $part) {
+                StorageInitializer::prepare($initializing . $part, 0700);
+                self::inspectPrivateDirectory($initializing . $part);
+                if ($part !== '' && (new FilesystemIterator($initializing . $part, FilesystemIterator::SKIP_DOTS))->valid()) {
+                    throw self::error();
+                }
+            }
+            if ((PHP_OS_FAMILY !== 'Windows' && !ProgressManager::syncDirectory($initializing))
+                || self::exists($root) || !@rename($initializing, $root)
+                || (PHP_OS_FAMILY !== 'Windows' && (!ProgressManager::syncDirectory(dirname($root))
+                    || !ProgressManager::syncDirectory(dirname($root, 2))))) {
+                throw self::error();
+            }
+        }
+        foreach ($parts as $part) {
+            self::inspectPrivateDirectory($root . $part);
+        }
+        return $root;
+    }
+
+    private static function inspectPrivateDirectory(string $path): void
+    {
+        StorageInitializer::inspectDirectory($path);
+        $entry = FileManagerState::stat($path);
+        if ($entry === null || (PHP_OS_FAMILY !== 'Windows' && ($entry['mode'] & 0077) !== 0)) {
+            throw self::error();
+        }
+    }
+
+    public static function exists(string $path): bool
+    {
+        return FileManagerState::stat($path) !== null || is_link($path);
+    }
+
+    public static function id(string $id): string
+    {
+        if (preg_match('/\A[a-f0-9]{32}\z/D', $id) !== 1) {
+            throw new JobError('fm_operation_id', 'شناسهٔ عملیات معتبر نیست.', 400);
+        }
+        return $id;
+    }
+
+    public static function headers(string $root): array
+    {
+        $headers = [];
+        $examined = 0;
+        foreach (new FilesystemIterator($root . '/jobs', FilesystemIterator::SKIP_DOTS) as $entry) {
+            if (++$examined > 6 * self::HISTORY_LIMIT + 32) {
+                throw self::error();
+            }
+            if (preg_match('/\A([a-f0-9]{32})\.job\z/D', $entry->getFilename(), $matches) === 1) {
+                $header = self::header($root, $matches[1]);
+                if ($header !== null) {
+                    $headers[$matches[1]] = $header;
+                }
+            }
+        }
+        if (count($headers) > self::HISTORY_LIMIT) {
+            throw self::error();
+        }
+        return $headers;
+    }
+
+    public static function header(string $root, string $id): ?array
+    {
+        $header = self::read($root . '/jobs/' . self::id($id) . '.job', self::HEADER_LIMIT);
+        if ($header === null) {
+            return null;
+        }
+        if (($header['version'] ?? null) !== 1 || ($header['id'] ?? null) !== $id
+            || !in_array($header['type'] ?? null, [...['copy', 'move', 'trash', 'restore', 'purge'], ...MediaLibraryJobs::TYPES], true)
+            || !in_array($header['state'] ?? null, ['queued', 'running', 'paused', 'retry_wait', 'recovery_required',
+                'completed', 'partially_completed', 'failed', 'cancelled'], true)
+            || !in_array($header['phase'] ?? null, ['prepare', 'inventory', 'transfer', 'ready', 'publishing',
+                'published', 'removing_source', 'history', 'cleanup', 'purging', 'done'], true)
+            || !isset($header['created'], $header['updated'], $header['attempts'], $header['fingerprint'])
+            || !array_key_exists('source', $header) || !array_key_exists('destination', $header)
+            || !array_key_exists('trash_id', $header)) {
+            throw self::error();
+        }
+        foreach (['source', 'destination'] as $key) {
+            $value = $header[$key];
+            if ($value !== null && (!is_string($value) || FileManagerState::relative($value) === '')) {
+                throw self::error();
+            }
+        }
+        $hasSource = in_array($header['type'], ['copy', 'move', 'trash'], true);
+        $hasDestination = in_array($header['type'], ['copy', 'move', 'restore'], true);
+        if ($hasSource !== is_string($header['source']) || $hasDestination !== is_string($header['destination'])
+            || (in_array($header['type'], ['restore', 'purge'], true)
+                ? (!is_string($header['trash_id']) || self::id($header['trash_id']) !== $header['trash_id'])
+                : $header['trash_id'] !== null)) {
+            throw self::error();
+        }
+        if (in_array($header['type'], MediaLibraryJobs::TYPES, true)) {
+            if (!is_array($header['paths'] ?? null) || !array_is_list($header['paths']) || count($header['paths']) > 200) {
+                throw self::error();
+            }
+            foreach ($header['paths'] as $path) {
+                if (!is_string($path) || FileManagerState::relative($path) === '') {
+                    throw self::error();
+                }
+            }
+        }
+        if (!is_int($header['created']) || !is_int($header['updated']) || !is_int($header['attempts'])
+            || !is_bool($header['directory'] ?? null) || !is_string($header['fingerprint'])
+            || (isset($header['finished']) && !is_int($header['finished']))
+            || ($header['type'] === 'trash' && $header['state'] === 'completed'
+                && (!isset($header['finished']) || !self::identityList($header['published_identity'] ?? null, 5)))) {
+            throw self::error();
+        }
+        return $header;
+    }
+
+    public static function detail(string $root, string $id): array
+    {
+        $detail = self::read($root . '/jobs/' . self::id($id) . '.data', self::DETAIL_LIMIT);
+        if (($detail['version'] ?? null) !== 1 || ($detail['id'] ?? null) !== $id
+            || !self::identityList($detail['initial_identity'] ?? null, 5) || !is_int($detail['initial_ctime'] ?? null)
+            || !is_bool($detail['copy_payload'] ?? null) || !is_bool($detail['alternate_stage'] ?? null)
+            || !is_int($detail['target_device'] ?? null) || !is_array($detail['history'] ?? null)
+            || !array_is_list($detail['history']) || count($detail['history']) > 120
+            || ($detail['copy_payload'] && !self::identityList($detail['stage_base_identity'] ?? null, 5))
+            || (isset($detail['publication_identity']) && !self::identityList($detail['publication_identity'], 5))
+            || (isset($detail['snapshot']) && !is_array($detail['snapshot']))) {
+            throw self::error();
+        }
+        foreach ($detail['history'] as $reference) {
+            if (!is_array($reference) || !is_string($reference['uid'] ?? null) || !valid_uid($reference['uid'])
+                || !is_string($reference['path'] ?? null) || FileManagerState::relative($reference['path']) === ''
+                || !array_key_exists('instance', $reference) || ($reference['instance'] !== null && !is_string($reference['instance']))
+                || !self::identityList($reference['identity'] ?? null, 4)) {
+                throw self::error();
+            }
+        }
+        return $detail;
+    }
+
+    private static function identityList(mixed $identity, int $length): bool
+    {
+        return is_array($identity) && array_is_list($identity) && count($identity) === $length
+            && count(array_filter($identity, 'is_int')) === $length;
+    }
+
+    public static function saveHeader(string $root, array $header): void
+    {
+        self::write($root . '/jobs/' . self::id($header['id']) . '.job', $header, self::HEADER_LIMIT);
+    }
+
+    public static function saveDetail(string $root, array $detail): void
+    {
+        self::write($root . '/jobs/' . self::id($detail['id']) . '.data', $detail, self::DETAIL_LIMIT);
+    }
+
+    public static function mediaDetail(string $root, string $id): array
+    {
+        $detail = self::read($root . '/jobs/' . self::id($id) . '.data', self::DETAIL_LIMIT);
+        if (($detail['version'] ?? null) !== 1 || ($detail['id'] ?? null) !== $id || !is_array($detail['task'] ?? null)) {
+            throw self::error();
+        }
+        return $detail['task'];
+    }
+
+    public static function saveMedia(string $root, string $id, array $task): void
+    {
+        self::saveDetail($root, ['version' => 1, 'id' => $id, 'task' => $task]);
+    }
+
+    public static function prune(string $root, string $id): void
+    {
+        self::id($id);
+        // A terminal header survives a crash after detail removal and can be pruned again.
+        foreach (['command.next', 'command', 'data.next', 'data', 'job.next', 'job'] as $suffix) {
+            $path = $root . '/jobs/' . $id . '.' . $suffix;
+            if (self::file($path) !== null && !@unlink($path)) {
+                throw self::error();
+            }
+        }
+        ProgressManager::syncDirectory($root . '/jobs');
+    }
+
+    public static function retention(string $root, ?int $days = null): int
+    {
+        $path = $root . '/retention.json';
+        if ($days !== null) {
+            self::write($path, ['version' => 1, 'days' => $days], self::HEADER_LIMIT);
+            return $days;
+        }
+        $settings = self::read($path, self::HEADER_LIMIT);
+        if ($settings === null) {
+            return 0;
+        }
+        if (($settings['version'] ?? null) !== 1 || !is_int($settings['days'] ?? null)
+            || $settings['days'] < 0 || $settings['days'] > 365) {
+            throw self::error();
+        }
+        return $settings['days'];
+    }
+
+    public static function staging(string $root, bool $alternate = false, bool $create = false): ?string
+    {
+        if (!$alternate) {
+            return $root . '/staging';
+        }
+        $profile = FILMBAZ;
+        $profile['state_dir'] = $profile['file_operation_staging_dir'] ?? null;
+        if ($profile['state_dir'] === null) {
+            return null;
+        }
+        $directory = StorageInitializer::privateApplicationPath($profile, 'file-manager') . '/durable-stage';
+        if ($create) {
+            StorageInitializer::prepare($directory, 0700);
+        }
+        StorageInitializer::inspectDirectory($directory);
+        $entry = FileManagerState::stat($directory);
+        if ($entry === null || (PHP_OS_FAMILY !== 'Windows' && ($entry['mode'] & 0077) !== 0)) {
+            throw self::error();
+        }
+        return $directory;
+    }
+
+    public static function commandRequest(string $root, string $id, string|false|null $write = null): ?string
+    {
+        $path = $root . '/jobs/' . self::id($id) . '.command';
+        $value = self::read($path, self::HEADER_LIMIT);
+        if ($value !== null && (($value['id'] ?? null) !== $id || ($value['version'] ?? null) !== 1
+            || !in_array($value['command'] ?? null, ['pause', 'cancel'], true))) {
+            throw self::error();
+        }
+        $current = $value['command'] ?? null;
+        if (is_string($write) && $current !== 'cancel') {
+            self::write($path, ['version' => 1, 'id' => $id, 'command' => $write], self::HEADER_LIMIT);
+            return $write;
+        }
+        if ($current !== null && $write === false && !@unlink($path)) {
+            throw self::error();
+        }
+        return $current;
+    }
+
+    private static function file(string $path): ?array
+    {
+        $entry = FileManagerState::stat($path);
+        if (is_link($path) || ($entry !== null && (($entry['mode'] & 0170000) !== 0100000
+            || $entry['ino'] === 0 || $entry['nlink'] !== 1
+            || (PHP_OS_FAMILY !== 'Windows' && ($entry['mode'] & 0077) !== 0)))) {
+            throw self::error();
+        }
+        return $entry;
+    }
+
+    private static function read(string $path, int $limit): ?array
+    {
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $entry = self::file($path);
+            if ($entry === null) {
+                return null;
+            }
+            $handle = @fopen($path, 'rb');
+            if ($handle === false) {
+                continue;
+            }
+            try {
+                $opened = fstat($handle);
+                if ($opened === false || $opened['nlink'] !== 1
+                    || !FileManagerState::matches($opened, FileManagerState::identity($entry))) {
+                    continue;
+                }
+                if ($opened['size'] > $limit) {
+                    throw self::error();
+                }
+                $bytes = stream_get_contents($handle, $limit + 1);
+            } finally {
+                fclose($handle);
+            }
+            try {
+                $value = is_string($bytes) && strlen($bytes) <= $limit
+                    ? json_decode($bytes, true, 32, JSON_THROW_ON_ERROR) : null;
+                if (is_array($value)) {
+                    return $value;
+                }
+            } catch (JsonException $error) {
+                throw self::error();
+            }
+            break;
+        }
+        throw self::error();
+    }
+
+    private static function write(string $path, array $value, int $limit): void
+    {
+        self::file($path);
+        $bytes = json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (strlen($bytes) > $limit) {
+            throw new JobError('fm_manifest_limit', 'رکورد عملیات از سقف مجاز بزرگ‌تر است.', 422);
+        }
+        $next = $path . '.next';
+        // The deterministic temporary name belongs to the same locked record.
+        if (self::file($next) !== null && !@unlink($next)) {
+            throw self::error();
+        }
+        ProgressManager::atomicWrite($path, $bytes, temporaryName: basename($next), requireDirectorySync: PHP_OS_FAMILY !== 'Windows');
+    }
+
+    public static function error(): JobError
+    {
+        return new JobError('fm_queue_storage', 'رکورد خصوصی صف قابل تأیید نیست. بررسی مدیر لازم است.', 503);
+    }
+}

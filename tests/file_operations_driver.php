@@ -1,0 +1,83 @@
+<?php
+declare(strict_types=1);
+
+if (PHP_SAPI !== 'cli' || $argc < 3 || !getenv('FILMBAZ_CONFIG')) {
+    exit(2);
+}
+$runtime = $argv[1];
+$fixture = realpath(dirname((string)getenv('FILMBAZ_CONFIG')));
+if ($fixture === false || !str_starts_with(basename($fixture), 'filmbaz-test-')) {
+    exit(2);
+}
+require $runtime . '/bootstrap.php';
+$fixture = str_replace('\\', '/', $fixture);
+if (FILMBAZ['download_dir'] !== $fixture . '/dl' || FILMBAZ['state_dir'] !== $fixture . '/state') {
+    exit(2);
+}
+StorageInitializer::ensure();
+
+function probeDirectoryPublication(string $runtime, string $fixture): array
+{
+    require_once $runtime . '/downloadFileManager/lib/Operations.php';
+    $publisher = new FileManagerOperations(new ProgressManager());
+    $publisher->requireDirectoryPublication();
+    $source = $fixture . '/publication-source';
+    $target = $fixture . '/publication-target';
+    mkdir($source);
+    mkdir($target);
+    file_put_contents($source . '/sentinel', 'source fixture');
+
+    // An empty destination exposes accidental replacement by portable POSIX rename.
+    $replaced = $publisher->publishDirectory($source, $target);
+    $preserved = is_file($source . '/sentinel') && !file_exists($target . '/sentinel');
+    $published = !$replaced && rmdir($target) && $publisher->publishDirectory($source, $target);
+    return ['replaced' => $replaced, 'preserved' => $preserved, 'published' => $published,
+        'content' => $published ? file_get_contents($target . '/sentinel') : null, 'source_exists' => is_dir($source)];
+}
+
+try {
+    $action = $argv[2];
+    $seconds = (float)($argv[4] ?? 4);
+    $id = ($argv[3] ?? '') ?: null;
+    $fault = !in_array($action, ['step', 'run-to-fault'], true) || ($argv[5] ?? '') === '' ? null :
+        static function (string $point, array $job = []) use ($argv, $fixture): void {
+            $bytes = (int)($job['committed_bytes'] ?? $job['bytes'] ?? 0);
+            if ($point !== $argv[5] || $bytes < (int)($argv[6] ?? 0)) {
+                return;
+            }
+            $effect = $argv[7] ?? 'crash';
+            if ($effect !== 'crash') {
+                throw new JobError($effect, 'Injected fixture fault.');
+            }
+            $marker = $fixture . '/file-operation-crash';
+            $temporary = $marker . '.tmp';
+            $encoded = json_encode(['point' => $point, 'bytes' => $bytes, 'peak_php_bytes' => memory_get_peak_usage(true)], JSON_THROW_ON_ERROR);
+            if (file_put_contents($temporary, $encoded) !== strlen($encoded) || !rename($temporary, $marker)) {
+                throw new RuntimeException('Unable to write the fixture marker.');
+            }
+            for (;;) {
+                usleep(25000);
+            }
+        };
+    $result = match ($action) {
+        'enqueue' => FileOperationQueue::enqueue($argv[3], ($argv[4] ?? '') ?: null,
+            ($argv[5] ?? '') ?: null, '', '', ($argv[6] ?? '') ?: null, ($argv[7] ?? '') ?: null),
+        'overview' => FileOperationQueue::overview(),
+        'directory-publication' => probeDirectoryPublication($runtime, $fixture),
+        'control' => FileOperationQueue::control($argv[3], $argv[4]),
+        'retention' => FileOperationQueue::setRetention((int)$argv[3]),
+        'schedule-retention' => FileOperationQueue::scheduleRetention(),
+        'eligible' => FileOperationQueue::eligibleTrash(),
+        'step', 'run-batch', 'run-to-fault' => FileOperationQueue::step($id, microtime(true) + $seconds, $fault),
+        default => throw new InvalidArgumentException('Driver command.'),
+    };
+    if ($action === 'run-to-fault' || $action === 'run-batch') {
+        $slices = $action === 'run-batch' ? 12 : 1024;
+        for ($round = 1; $round < $slices && in_array($result['state'] ?? null, ['queued', 'running'], true); $round++) {
+            $result = FileOperationQueue::step($id, microtime(true) + $seconds, $fault);
+        }
+    }
+    echo json_encode(['result' => $result, 'peak_php_bytes' => memory_get_peak_usage(true)], JSON_THROW_ON_ERROR), PHP_EOL;
+} catch (JobError $failure) {
+    echo json_encode(['error' => $failure->reason, 'peak_php_bytes' => memory_get_peak_usage(true)], JSON_THROW_ON_ERROR), PHP_EOL;
+}

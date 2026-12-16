@@ -1,0 +1,50 @@
+body.localized-page {
+    display: block;
+}
+.site-brand, .site-brand a {
+    display: flex;
+    align-items: center;
+    gap: .55rem;
+    color: #111827;
+    overflow-wrap: anywhere;
+}
+.site-brand {
+    max-inline-size: 1200px;
+    margin-inline: auto;
+    padding: .5rem;
+    font-weight: 650;
+}
+.site-brand img {
+    flex: none;
+    object-fit: contain;
+}
+.project-credit {
+    margin-block: 1.25rem .5rem;
+    text-align: center;
+    font-size: .85rem;
+    color: #475569;
+}
+body.localized-page > .container {
+    box-sizing: border-box;
+    margin-inline: auto;
+    min-width: 0;
+}
+.locale-selector {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: .35rem;
+    padding: .5rem;
+    margin-inline: auto;
+    max-width: 1200px;
+}
+.locale-selector button {
+    flex: 0 0 auto;
+    min-height: 2rem;
+    width: auto;
+    padding: .25rem .65rem;
+}
+.locale-selector button[aria-pressed="true"] {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
+}

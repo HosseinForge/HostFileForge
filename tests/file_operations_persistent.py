@@ -1,0 +1,703 @@
+"""Exercise durable File Manager jobs with isolated real files and killed PHP processes."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import secrets
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+import transfer
+
+
+DRIVER = transfer.ROOT / 'tests' / 'file_operations_driver.php'
+OWNER_ACTIONS = {'queued', 'running', 'retry_wait'}
+ACTIVE = OWNER_ACTIONS | {'paused', 'recovery_required'}
+OPTIONS = None
+
+
+class DurableOperations(unittest.TestCase):
+    def setUp(self):
+        self.h = transfer.Harness()
+        self.addCleanup(self.h.close)
+        self.root = self.h.downloads
+        self.peak_php = 0
+        self.marker = self.h.path / 'file-operation-crash'
+        self.call('overview')
+
+    def command(self, *args):
+        return [transfer.PHP, '-d', 'memory_limit=64M', '-d', 'max_execution_time=0',
+                str(DRIVER), str(transfer.ROOT), *map(str, args)]
+
+    def call(self, *args, rejected=False, ffi=None):
+        command = self.command(*args)
+        if ffi is not None:
+            command[1:1] = ['-d', f'ffi.enable={ffi}']
+        process = subprocess.run(command, env=self.h.env, cwd=transfer.ROOT,
+                                 capture_output=True, timeout=300, check=True)
+        self.assertEqual(process.stderr, b'', process.stderr.decode('utf-8', 'replace'))
+        envelope = json.loads(process.stdout)
+        self.peak_php = max(self.peak_php, envelope['peak_php_bytes'])
+        if rejected:
+            self.assertIn('error', envelope, envelope)
+            return envelope['error']
+        self.assertIn('result', envelope, envelope)
+        return envelope['result']
+
+    def queue(self, action, source='', destination='', trash='', request='', **kwargs):
+        return self.call('enqueue', action, source, destination, trash, request, **kwargs)
+
+    def get(self, identifier):
+        return next(job for job in self.call('overview')['jobs'] if job['id'] == identifier)
+
+    def trash(self, identifier):
+        return next(entry for entry in self.call('overview')['trash'] if entry['id'] == identifier)
+
+    @staticmethod
+    def offset(job):
+        return int(job.get('committed_bytes', job.get('bytes', 0)))
+
+    def finish(self, identifier, expected='completed'):
+        job = self.get(identifier)
+        deadline = time.monotonic() + 7200
+        stalled_at = time.monotonic()
+        while job['state'] in OWNER_ACTIONS and time.monotonic() < deadline and time.monotonic() - stalled_at < 600:
+            if job['state'] == 'retry_wait':
+                time.sleep(.15)
+            next_job = self.call('run-batch', identifier, 4) or self.get(identifier)
+            metrics = ('state', 'phase', 'committed_bytes', 'verified_bytes', 'processed_files')
+            if any(next_job.get(key) != job.get(key) for key in metrics):
+                stalled_at = time.monotonic()
+            job = next_job
+        self.assertEqual(job['state'], expected, job)
+        return job
+
+    def crash(self, identifier, point, offset=0, managed=False, control=None):
+        if self.marker.exists():
+            self.marker.unlink()
+        with subprocess.Popen(self.command('run-to-fault', identifier, 8, point, offset),
+                              env=self.h.env, cwd=transfer.ROOT, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as process:
+            try:
+                deadline = time.monotonic() + (1800 if offset >= transfer.GIB else 420)
+                while not self.marker.exists() and process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.025)
+                self.assertTrue(self.marker.is_file(), f'no crash barrier at {point}')
+                if managed:
+                    # Interrogate the durable state with another process before dropping the OS lock.
+                    self.assertTrue(self.call('overview')['worker_busy'])
+                    self.assertEqual(self.get(identifier)['state'], 'running')
+                if control is not None:
+                    accepted = self.call('control', identifier, control)
+                    self.assertTrue(accepted[control + '_requested'], accepted)
+                evidence = json.loads(self.marker.read_text(encoding='ascii'))
+                self.assertEqual(evidence['point'], point)
+                self.peak_php = max(self.peak_php, evidence['peak_php_bytes'])
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                out, err = process.communicate(timeout=30)
+                if not self.marker.exists():
+                    print(f'fault driver output: {(out, err)!r}', flush=True)
+            self.assertNotEqual(process.returncode, 0)
+            self.assertEqual(err, b'')
+        self.assertFalse(self.call('overview')['worker_busy'])
+        return evidence
+
+    def evidence(self, case, **fields):
+        record = {'case': case, 'peak_php_bytes': self.peak_php, **fields}
+        encoded = json.dumps(record, sort_keys=True)
+        print(encoded, flush=True)
+        if OPTIONS.evidence:
+            with Path(OPTIONS.evidence).open('a', encoding='utf-8') as stream:
+                stream.write(encoded + '\n')
+
+    def test_interrupted_first_initialization_can_be_completed(self):
+        private = self.h.state / 'file-manager'
+        preparing = private / 'durable-initializing'
+        (preparing / 'jobs').mkdir(parents=True, mode=0o700)
+        if os.name != 'nt':
+            private.chmod(0o700)
+            preparing.chmod(0o700)
+        self.assertEqual(self.call('overview')['jobs'], [])
+        (self.root / 'initial.mkv').write_bytes(b'first initialization recovery')
+        queued = self.queue('copy', 'initial.mkv', 'initialized.mkv')
+        self.assertFalse(preparing.exists())
+        self.assertEqual(self.finish(queued['id'])['state'], 'completed')
+        self.assertEqual((self.root / 'initialized.mkv').read_bytes(), b'first initialization recovery')
+
+    def test_running_pause_and_cancel_requests_survive_process_exit(self):
+        source = self.root / 'controls.mkv'
+        source.write_bytes(b'active-control-fixture' * 65536)
+        paused = self.queue('copy', source.name, 'pause-copy.mkv')
+        self.crash(paused['id'], 'after_checkpoint', control='pause')
+        self.finish(paused['id'], expected='paused')
+        self.assertFalse((self.root / 'pause-copy.mkv').exists())
+        self.call('control', paused['id'], 'resume')
+        self.finish(paused['id'])
+        cancelled = self.queue('copy', source.name, 'cancel-copy.mkv')
+        self.crash(cancelled['id'], 'after_checkpoint', control='cancel')
+        self.finish(cancelled['id'], expected='cancelled')
+        self.assertFalse((self.root / 'cancel-copy.mkv').exists())
+        self.assertEqual(source.read_bytes(), (self.root / 'pause-copy.mkv').read_bytes())
+
+    def test_queued_automatic_purge_respects_revised_policy(self):
+        (self.root / 'retention.mkv').write_bytes(b'retention policy fixture')
+        trash = self.finish(self.queue('trash', 'retention.mkv')['id'])
+        header, = self.h.state.rglob(trash['id'] + '.job')
+        data = json.loads(header.read_bytes())
+        data['finished'] = int(time.time()) - 2 * 86400
+        header.write_text(json.dumps(data), encoding='utf-8')
+        self.call('retention', 1)
+        self.call('schedule-retention')
+        pending, = [job for job in self.call('overview')['jobs'] if job['type'] == 'purge']
+        self.call('retention', 0)
+        self.assertEqual(self.finish(pending['id'], expected='cancelled')['reason'], 'fm_retention_revised')
+        self.assertEqual(self.trash(trash['id'])['source'], 'retention.mkv')
+        self.call('retention', 1)
+        self.call('schedule-retention')
+        queued, = [job for job in self.call('overview')['jobs'] if job['type'] == 'purge' and job['state'] == 'queued']
+        self.finish(queued['id'])
+        self.assertEqual(self.call('overview')['trash'], [])
+
+    def payload(self, directory, size):
+        paths = [candidate for candidate in directory.rglob('*')
+                 if candidate.is_file() and candidate.stat().st_size == size]
+        self.assertEqual(len(paths), 1, paths)
+        return paths[0]
+
+    def real_source(self, size, name='fixture-source.mkv', copies=3):
+        self.assertGreater(shutil.disk_usage(self.h.path).free, size * copies + 128 * transfer.MIB)
+        target = self.root / name
+        self.h.server.source = target
+        digest = hashlib.sha256()
+        block = bytearray(os.urandom(transfer.MIB))
+        with target.open('wb') as stream:
+            for offset in range(0, size, transfer.MIB):
+                # Distinct offset markers detect repeated or shifted blocks without simulating storage.
+                block[:8] = offset.to_bytes(8, 'little')
+                piece = memoryview(block)[:min(transfer.MIB, size - offset)]
+                stream.write(piece)
+                digest.update(piece)
+            stream.flush()
+            os.fsync(stream.fileno())
+        written_digest = digest.hexdigest()
+        self.assertEqual(target.stat().st_size, size)
+        if os.name == 'nt':
+            flags = getattr(target.stat(), 'st_file_attributes', 0)
+            self.assertEqual(flags & (0x0200 | 0x0800), 0, 'real fixture must be neither sparse nor compressed')
+        elif hasattr(target.stat(), 'st_blocks'):
+            self.assertGreaterEqual(target.stat().st_blocks * 512, size)
+        return target, written_digest
+
+    def test_queue_restart_replay_guards_and_transitions(self):
+        (self.root / 'season').mkdir()
+        source = self.root / 'season' / 'episode.mkv'
+        source.write_bytes(b'owned fixture')
+        (self.root / 'sibling.mkv').write_bytes(b'independent fixture')
+        token = secrets.token_hex(16)
+        first = self.queue('copy', 'season', 'publication', request=token)
+        self.assertEqual(first['state'], 'queued')
+        self.assertEqual(self.queue('copy', 'season', 'publication', request=token)['id'], first['id'])
+        self.assertEqual(self.get(first['id'])['source'], 'season')
+        self.queue('copy', 'season/episode.mkv', 'other.mkv', rejected=True)
+        self.queue('copy', 'sibling.mkv', 'publication/child.mkv', rejected=True)
+        self.queue('invalid-operation', 'season', 'empty.mkv', rejected=True)
+        self.queue('copy', '../outside.mkv', 'other.mkv', rejected=True)
+        self.queue('copy', 'sibling.mkv', '../outside.mkv', rejected=True)
+        self.call('control', '../not-an-id', 'cancel', rejected=True)
+        self.call('control', first['id'], 'invalid-control', rejected=True)
+        paused = self.call('control', first['id'], 'pause')
+        self.assertEqual(paused['state'], 'paused')
+        self.queue('trash', 'season/episode.mkv', rejected=True)
+        second = self.queue('copy', 'sibling.mkv', 'independent.mkv')
+        self.finish(second['id'])
+        self.assertEqual((self.root / 'independent.mkv').read_bytes(), b'independent fixture')
+        self.assertEqual(self.get(first['id'])['state'], 'paused')
+        self.call('control', first['id'], 'resume')
+        self.finish(first['id'])
+        self.assertEqual((self.root / 'publication' / 'episode.mkv').read_bytes(), b'owned fixture')
+        self.assertEqual(source.read_bytes(), b'owned fixture')
+        unneeded = self.queue('copy', 'sibling.mkv', 'unneeded.mkv')
+        self.call('control', unneeded['id'], 'cancel')
+        self.finish(unneeded['id'], expected='cancelled')
+        self.assertFalse((self.root / 'unneeded.mkv').exists())
+        self.evidence('queue_restart_replay_guards_and_transitions', replay_id=first['id'],
+                      paused_reservation_blocked=True, independent_completed=True, cancel_preserved_source=True)
+
+    def test_copy_crash_torn_tail_and_publication(self):
+        total = 8 * transfer.MIB
+        self.h.configure(file_copy_checkpoint_bytes=4 * transfer.MIB)
+        source, expected = self.real_source(total)
+        destination = self.root / 'destination.mkv'
+        job = self.queue('copy', source.name, destination.name)
+        killed = self.crash(job['id'], 'after_payload_sync', managed=True)
+        interrupted = self.get(job['id'])
+        durable = self.offset(interrupted)
+        self.assertEqual(durable, killed['bytes'])
+        self.assertFalse(destination.exists())
+        stage = self.h.state / 'file-manager' / 'durable' / 'staging' / job['id']
+        self.assertTrue(stage.is_file(), stage)
+        staged = stage.stat().st_size
+        self.assertLessEqual(staged, total)
+        torn_bytes = staged - durable
+        self.assertGreater(torn_bytes, 0)
+        self.crash(job['id'], 'after_publish')
+        self.assertEqual(transfer.digest(destination), expected)
+        self.assertEqual(transfer.digest(source), expected)
+        final = self.finish(job['id'])
+        self.assertEqual(final['reprocessed_bytes'], torn_bytes)
+        self.assertEqual(self.get(job['id'])['state'], 'completed')
+        self.assertEqual(transfer.digest(destination), expected)
+        self.evidence('copy_torn_tail_and_publication', size=total, durable_offset=durable,
+                      reprocessed_bytes=final['reprocessed_bytes'], sha256=expected, real_kills=2)
+
+    def test_controlled_copy_faults_pause_cancel_and_retry(self):
+        source = self.root / 'faults.mkv'
+        source.write_bytes(b'owner fixture')
+        statuses = []
+        for code in ('fo_space', 'fo_quota', 'fo_write'):
+            target = self.root / (code + '.mkv')
+            job = self.queue('copy', source.name, target.name)
+            stopped = self.call('run-to-fault', job['id'], 4, 'before_payload_sync', 0, code)
+            self.assertEqual((stopped['state'], stopped['reason']), ('retry_wait', code), stopped)
+            self.assertFalse(target.exists())
+            self.assertEqual(source.read_bytes(), b'owner fixture')
+            paused = self.call('control', job['id'], 'pause')
+            self.assertEqual(paused['state'], 'paused')
+            self.assertIsNone(self.call('step', job['id'], 1))
+            if code == 'fo_write':
+                self.call('control', job['id'], 'cancel')
+                final = self.finish(job['id'], expected='cancelled')
+                self.assertFalse(target.exists())
+            else:
+                self.call('control', job['id'], 'resume')
+                stopped = self.call('run-to-fault', job['id'], 4, 'before_payload_sync', 0, code)
+                self.assertEqual(stopped['state'], 'retry_wait', stopped)
+                self.call('control', job['id'], 'retry')
+                final = self.finish(job['id'])
+                self.assertEqual(target.read_bytes(), b'owner fixture')
+            statuses.append({'injected_reason':code, 'terminal':final['state']})
+        self.evidence('injected_copy_storage_failures', synthetic=True, statuses=statuses, source_preserved=True)
+
+    def test_downloader_reservations_aliases_and_destination_conflict(self):
+        source = self.root / 'source.mkv'
+        source.write_bytes(b'protected source fixture')
+        alias = self.root / 'same-inode.mkv'
+        os.link(source, alias)
+        self.queue('copy', source.name, 'new.mkv', rejected=True)
+        self.queue('trash', alias.name, rejected=True)
+        alias.unlink()
+
+        (self.root / 'occupied').mkdir()
+        network = self.h.call('create_named', 'holding-claim', self.h.origin + '/media.mkv', 'occupied', 'network.mkv')
+        self.assertEqual(network['status'], 'queued')
+        self.queue('trash', 'occupied', rejected=True)
+        self.queue('copy', source.name, 'occupied/network.mkv', rejected=True)
+        initial = self.queue('copy', source.name, 'new.mkv')
+        self.assertEqual(self.h.call('create_named', 'cannot-claim', self.h.origin + '/media.mkv', '', 'new.mkv')['error'],
+                         'destination_busy')
+        independent = self.h.call('create_named', 'independent-claim', self.h.origin + '/media.mkv', '', 'different.mkv')
+        self.assertEqual(independent['status'], 'queued')
+
+        foreign = self.root / 'new.mkv'
+        foreign.write_bytes(b'competitor bytes')
+        for _ in range(12):
+            state = self.call('step', initial['id'], 3)
+            if state['state'] not in OWNER_ACTIONS or state['state'] == 'retry_wait':
+                break
+        self.assertIn(state['state'], {'failed', 'recovery_required', 'retry_wait'}, state)
+        self.assertEqual(foreign.read_bytes(), b'competitor bytes')
+        self.assertEqual(source.read_bytes(), b'protected source fixture')
+        self.evidence('claims_aliases_and_conflict', alias_blocked=True, file_manager_and_downloader_conflicts_blocked=True,
+                      independent_downloader_claimed=True, competitor_preserved=True, final_state=state['state'])
+
+    def test_source_disappearing_and_mutated_directory(self):
+        source = self.root / 'missing.mkv'
+        source.write_bytes(b'association fixture')
+        vanished = self.queue('copy', source.name, 'never-published.mkv')
+        source.unlink()
+        for _ in range(12):
+            state = self.call('step', vanished['id'], 3)
+            if state['state'] not in OWNER_ACTIONS or state['state'] == 'retry_wait':
+                break
+        self.assertIn(state['state'], {'failed', 'recovery_required', 'retry_wait'}, state)
+        self.assertFalse((self.root / 'never-published.mkv').exists())
+        tree = self.root / 'tree'
+        tree.mkdir()
+        (tree / 'nested').mkdir()
+        (tree / 'nested' / 'a.mkv').write_bytes(b'original state')
+        changed = self.queue('copy', 'tree', 'tree-publication')
+        (tree / 'nested' / 'b.mkv').write_bytes(b'added after enqueue')
+        for _ in range(12):
+            state = self.call('step', changed['id'], 3)
+            if state['state'] not in OWNER_ACTIONS or state['state'] == 'retry_wait':
+                break
+        self.assertIn(state['state'], {'failed', 'recovery_required', 'retry_wait'}, state)
+        self.assertFalse((self.root / 'tree-publication').exists())
+        self.assertEqual((tree / 'nested' / 'b.mkv').read_bytes(), b'added after enqueue')
+        self.evidence('missing_source_and_mutated_directory', sources_preserved_where_present=True,
+                      visible_destination_absent=True, final_state=state['state'])
+
+    def test_directory_publication_without_replacement(self):
+        ffi = 'true' if platform.system() == 'Linux' else 'false'
+        result = self.call('directory-publication', ffi=ffi)
+        self.assertEqual(result, {'replaced': False, 'preserved': True, 'published': True,
+                                  'content': 'source fixture', 'source_exists': False})
+
+    @unittest.skipUnless(platform.system() == 'Linux', 'requires PHP on Linux')
+    def test_linux_disabled_ffi_stops_directory_copy_before_transfer(self):
+        self.assertEqual(self.call('directory-publication', ffi='false', rejected=True), 'fm_directory_noreplace')
+        source = self.root / 'disabled-ffi-source'
+        source.mkdir()
+        (source / 'fixture.mkv').write_bytes(b'optional FFI fixture')
+        queued = self.queue('copy', source.name, 'disabled-ffi-target')
+        job = self.call('step', queued['id'], 4, ffi='false')
+        self.assertEqual((job['state'], job['phase'], job['reason'], job['committed_bytes']),
+                         ('recovery_required', 'prepare', 'fm_directory_noreplace', 0), job)
+        stage = self.h.state / 'file-manager' / 'durable' / 'staging' / queued['id']
+        self.assertFalse(stage.exists())
+        self.assertFalse((self.root / 'disabled-ffi-target').exists())
+        self.assertEqual((source / 'fixture.mkv').read_bytes(), b'optional FFI fixture')
+
+    def test_persistent_directory_copy_move_trash_restore(self):
+        source = self.root / 'publication-tree'
+        leaf = source / 'nested' / 'fixture.mkv'
+        leaf.parent.mkdir(parents=True)
+        leaf.write_bytes(b'publication regression fixture\x00' * 8192)
+        expected = hashlib.sha256(leaf.read_bytes()).hexdigest()
+
+        copy = self.root / 'copy-tree'
+        self.finish(self.queue('copy', source.name, copy.name)['id'])
+        self.assertEqual(hashlib.sha256((copy / 'nested' / leaf.name).read_bytes()).hexdigest(), expected)
+        self.assertTrue(leaf.is_file())
+
+        moved = self.root / 'moved-tree'
+        self.finish(self.queue('move', copy.name, moved.name)['id'])
+        self.assertFalse(copy.exists())
+        self.assertEqual(hashlib.sha256((moved / 'nested' / leaf.name).read_bytes()).hexdigest(), expected)
+
+        trash = self.finish(self.queue('trash', moved.name)['id'])
+        self.assertFalse(moved.exists())
+        self.finish(self.queue('restore', trash=trash['id'])['id'])
+        self.assertEqual(hashlib.sha256((moved / 'nested' / leaf.name).read_bytes()).hexdigest(), expected)
+        self.assertEqual(hashlib.sha256(leaf.read_bytes()).hexdigest(), expected)
+
+    def test_empty_directory_trash_restore_and_retention_opt_in(self):
+        empty = self.root / 'empty'
+        empty.mkdir()
+        copy = self.finish(self.queue('copy', 'empty', 'empty-copy')['id'])
+        self.assertEqual(list((self.root / 'empty-copy').iterdir()), [])
+        self.assertEqual(self.offset(copy), 0)
+        move = self.finish(self.queue('move', 'empty-copy', 'empty-moved')['id'])
+        self.assertEqual(self.offset(move), 0)
+        self.assertFalse((self.root / 'empty-copy').exists())
+        first = self.finish(self.queue('trash', 'empty-moved')['id'])
+        identifier = first.get('trash_id') or first['id']
+        self.assertTrue(self.trash(identifier)['directory'])
+        self.assertFalse((self.root / 'empty-moved').exists())
+        self.assertEqual(self.call('overview')['retention_days'], 0)
+        self.assertEqual(self.call('eligible'), [])
+        self.call('retention', 1)
+        self.assertEqual(self.call('overview')['retention_days'], 1)
+        self.assertEqual(self.call('eligible'), [])
+        self.call('retention', 0)
+        self.finish(self.queue('restore', destination='restored-empty', trash=identifier)['id'])
+        self.assertEqual(list((self.root / 'restored-empty').iterdir()), [])
+        self.assertEqual(list(empty.iterdir()), [])
+        self.evidence('empty_directory_move_trash_restore', copy_empty=True, move_empty=True,
+                      restore_empty=True, retention_disabled_by_default=True, explicit_opt_in=True)
+
+    def test_queue_limit_and_unowned_partial_stays_private(self):
+        for index in range(84):
+            name = f'fixture-{index}.mkv'
+            (self.root / name).write_bytes(b'owner fixture')
+            response = subprocess.run(self.command('enqueue', 'copy', name, f'output-{index}.mkv'),
+                                      env=self.h.env, cwd=transfer.ROOT, capture_output=True, timeout=30, check=True)
+            job = json.loads(response.stdout)
+            if 'error' in job:
+                break
+        else:
+            self.fail('Durable queue accepted more than 84 active jobs')
+        self.assertGreaterEqual(index, 2)
+        overview = self.call('overview')
+        self.assertEqual(len([row for row in overview['jobs'] if row['state'] in ACTIVE]), index)
+
+        first = next(row for row in overview['jobs'] if row['source'] == 'fixture-0.mkv')
+        self.crash(first['id'], 'after_payload_created')
+        candidates = [path for path in self.h.state.rglob('*') if path.is_file() and
+                      path.stat().st_size == 0 and first['id'] in '/'.join(path.parts)]
+        self.assertEqual(len(candidates), 1, candidates)
+        stage = candidates[0]
+        stage.unlink()
+        foreign = b'fixture standing in for a mismatched stage inode'
+        stage.write_bytes(foreign)
+        for _ in range(12):
+            result = self.call('step', first['id'], 3)
+            if result['state'] not in OWNER_ACTIONS or result['state'] == 'retry_wait':
+                break
+        self.assertIn(result['state'], {'failed', 'recovery_required', 'retry_wait'}, result)
+        self.assertEqual(stage.read_bytes(), foreign)
+        self.assertFalse((self.root / 'output-0.mkv').exists())
+        self.assertEqual((self.root / 'fixture-0.mkv').read_bytes(), b'owner fixture')
+        self.evidence('queue_limit_and_unowned_private_stage', accepted_before_limit=index,
+                      limit_reason=job['error'], damaged_job_state=result['state'], foreign_stage_preserved=True)
+
+    def test_corrupt_header_fails_closed_and_repaired_job_recovers(self):
+        source = self.root / 'metadata-source.mkv'
+        source.write_bytes(b'owner fixture')
+        job = self.queue('copy', source.name, 'metadata-publication.mkv')
+        headers = list(self.h.state.rglob(job['id'] + '.job'))
+        self.assertEqual(len(headers), 1)
+        header = headers[0]
+        saved = header.read_bytes()
+        try:
+            header.write_bytes(b'{"version":1,"id":')
+            error = self.call('overview', rejected=True)
+            blocked = self.h.call('create_named', 'cannot-claim', self.h.origin + '/media.mkv', '', 'metadata-publication.mkv')
+            self.assertIn('error', blocked, blocked)
+            self.assertFalse((self.root / 'metadata-publication.mkv').exists())
+        finally:
+            header.write_bytes(saved)
+        self.finish(job['id'])
+        self.assertEqual((self.root / 'metadata-publication.mkv').read_bytes(), source.read_bytes())
+        self.evidence('corrupt_header_and_recovery', succeeded_after_exact_fallback=True, reason=error,
+                      downloader_claim_blocked=True)
+
+    def test_scheduled_retention_only_expired_and_excludes_active_restore(self):
+        for name in ('expired.mkv', 'restore-active.mkv', 'fresh.mkv'):
+            (self.root / name).write_bytes(name.encode())
+        jobs = {name: self.finish(self.queue('trash', name)['id'])['id']
+                for name in ('expired.mkv', 'restore-active.mkv', 'fresh.mkv')}
+        for name in ('expired.mkv', 'restore-active.mkv'):
+            header, = self.h.state.rglob(jobs[name] + '.job')
+            data = json.loads(header.read_bytes())
+            data['finished'] = int(time.time()) - 2 * 86400
+            header.write_text(json.dumps(data), encoding='utf-8')
+        self.scheduler_round()
+        self.assertEqual(len(self.call('overview')['trash']), 3)
+        self.assertEqual(self.call('eligible'), [])
+        restore = self.queue('restore', trash=jobs['restore-active.mkv'])
+        self.call('retention', 1)
+        self.assertEqual([entry['id'] for entry in self.call('eligible')], [jobs['expired.mkv']])
+        for _ in range(10):
+            self.scheduler_round()
+            if [entry['id'] for entry in self.call('overview')['trash']] == [jobs['fresh.mkv']]:
+                break
+        self.assertEqual([entry['id'] for entry in self.call('overview')['trash']], [jobs['fresh.mkv']])
+        self.assertEqual(self.get(restore['id'])['state'], 'completed')
+        self.assertEqual((self.root / 'restore-active.mkv').read_bytes(), b'restore-active.mkv')
+        self.assertFalse((self.root / 'expired.mkv').exists())
+        purges = [row for row in self.call('overview')['jobs'] if row['type'] == 'purge']
+        self.assertEqual([(row['trash_id'], row['state']) for row in purges], [(jobs['expired.mkv'], 'completed')])
+        self.evidence('retention_expiry', expiry_disabled_then_enabled=True, fresh_item_retained=True,
+                      active_restore_protected=True, scheduled_purge_completed=True)
+
+
+    def test_real_local_copy_resume(self):
+        total = OPTIONS.size
+        cut = total * 3 // 4
+        self.h.configure(file_copy_buffer_bytes=transfer.MIB,
+                         file_copy_checkpoint_bytes=min(64 * transfer.MIB, total // 4))
+        source, expected = self.real_source(total)
+        target = self.root / 'verified-copy.mkv'
+        copied = self.queue('copy', source.name, target.name)
+        started = time.monotonic()
+        marker = self.crash(copied['id'], 'after_checkpoint', cut, managed=True)
+        copy_seconds = time.monotonic() - started
+        self.assertEqual(marker['bytes'], cut)
+        checkpoint = self.get(copied['id'])
+        self.assertEqual(self.offset(checkpoint), cut)
+        self.assertFalse(target.exists())
+        uncommitted = self.payload(self.h.state, cut)
+        self.assertNotIn(self.root, uncommitted.parents)
+        self.evidence('real_local_interruption', size=total, durable_offset=cut,
+                      remaining=total - cut, private_stage_bytes=uncommitted.stat().st_size,
+                      killed_php_process=True, destination_not_visible=True)
+        self.queue('copy', source.name, 'overlap.mkv', rejected=True)
+        started = time.monotonic()
+        copy_result = self.finish(copied['id'])
+        recovery_seconds = time.monotonic() - started
+        self.assertEqual(copy_result['reprocessed_bytes'], 0, copy_result)
+        self.assertEqual(target.stat().st_size, total)
+        self.assertEqual(transfer.digest(target), expected)
+        self.assertEqual(transfer.digest(source), expected)
+        self.assertGreater(self.peak_php, 0)
+        self.assertLess(self.peak_php, 48 * transfer.MIB)
+        self.evidence('real_local_copy', total_source_bytes=total, before_interruption=cut,
+                      resume_offset=self.offset(checkpoint), remaining=total - cut, reprocessed_bytes=0,
+                      final_destination_size=target.stat().st_size, source_sha256=expected,
+                      destination_sha256=expected, copy_seconds=round(copy_seconds + recovery_seconds, 3),
+                      copying_before_crash_seconds=round(copy_seconds, 3), recovery_seconds=round(recovery_seconds, 3),
+                      checkpoints=copy_result['checkpoint_count'], state=copy_result['state'],
+                      fsync_ms=copy_result.get('fsync_ms'), journal_ms=copy_result.get('journal_ms'),
+                      transfer_ms=copy_result.get('copy_ms'), verified_ms=copy_result.get('verify_ms'),
+                      physical=True, killed_php_process=True)
+
+    def test_real_move_trash_restore_purge(self):
+        target, expected = self.real_source(OPTIONS.size, name='movable.mkv', copies=1)
+        total = target.stat().st_size
+        moved_file = self.root / 'moved.mkv'
+        original_inode = target.stat().st_ino
+        move = self.queue('move', target.name, moved_file.name)
+        self.crash(move['id'], 'after_publish')
+        self.assertEqual(target.stat().st_size, total)
+        self.assertEqual(moved_file.stat().st_ino, original_inode)
+        self.crash(move['id'], 'after_source_removal')
+        self.assertFalse(target.exists())
+        self.finish(move['id'])
+        self.assertEqual(transfer.digest(moved_file), expected)
+
+        job_trash = self.queue('trash', moved_file.name)
+        self.crash(job_trash['id'], 'after_publish')
+        self.finish(job_trash['id'])
+        self.assertFalse(moved_file.exists())
+        trash_identifier = self.get(job_trash['id']).get('trash_id') or job_trash['id']
+        trash_metadata = self.trash(trash_identifier)
+        self.assertEqual((trash_metadata['source'], trash_metadata['size']), (moved_file.name, total))
+        private_file = self.payload(self.h.state, total)
+        self.assertEqual(private_file.stat().st_ino, original_inode)
+        self.assertEqual(transfer.digest(private_file), expected)
+        self.assertEqual(self.call('eligible'), [])
+        self.assertEqual(self.call('overview')['retention_days'], 0)
+
+        moved_file.write_bytes(b'unrelated existing destination')
+        self.queue('restore', trash=trash_identifier, rejected=True)
+        self.assertEqual(moved_file.read_bytes(), b'unrelated existing destination')
+        moved_file.unlink()
+        restore = self.queue('restore', trash=trash_identifier)
+        self.queue('purge', trash=trash_identifier, rejected=True)
+        self.crash(restore['id'], 'after_publish')
+        self.finish(restore['id'])
+        self.assertEqual(transfer.digest(moved_file), expected)
+        self.assertFalse(any(row['id'] == trash_identifier for row in self.call('overview')['trash']))
+
+        again = self.finish(self.queue('trash', moved_file.name)['id'])
+        restored = self.root / 'restore-custom.mkv'
+        restore = self.queue('restore', destination=restored.name, trash=again.get('trash_id') or again['id'])
+        self.finish(restore['id'])
+        self.assertEqual(transfer.digest(restored), expected)
+        self.assertFalse(moved_file.exists())
+
+        again = self.finish(self.queue('trash', restored.name)['id'])
+        unrelated = self.root / 'unrelated.mkv'
+        unrelated.write_bytes(b'unrelated fixture')
+        purge = self.queue('purge', trash=again.get('trash_id') or again['id'])
+        self.crash(purge['id'], 'after_purge_unlink')
+        self.finish(purge['id'])
+        self.assertFalse(restored.exists())
+        self.assertFalse(any(p for p in self.h.state.rglob('*') if p.is_file() and p.stat().st_size == total))
+        self.assertEqual(unrelated.read_bytes(), b'unrelated fixture')
+        self.evidence('real_move_trash_restore_purge', size=total, sha256=expected, physical=True,
+                      same_inode_move_and_trash=True, restore_original=True, restore_custom=True,
+                      restore_conflict_preserved=True, unrelated_file_preserved=True, real_kills=5)
+
+    def scheduled(self, *args):
+        return [transfer.PHP, '-d', 'memory_limit=64M', str(transfer.ROOT / 'worker.php'),
+                '--scheduled', *args]
+
+    def scheduler_round(self, budget=18):
+        result = subprocess.run(self.scheduled(f'--budget={budget}', '--steps=1'), env=self.h.env,
+                                cwd=transfer.ROOT, capture_output=True, timeout=300, check=True)
+        self.assertEqual(result.stderr, b'', result.stderr.decode('utf-8', 'replace'))
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def test_real_remote_download_and_concurrent_copy(self):
+        total = OPTIONS.size
+        cut = total * 3 // 4
+        source, expected = self.real_source(total)
+        local_size = min(16 * transfer.MIB, total)
+        local_source, local_expected = self.real_source(local_size, 'local-source.mkv')
+        self.h.server.source = source
+        chunk = min(256 * transfer.MIB, total)
+        checkpoint = min(64 * transfer.MIB, total // 4)
+        self.h.configure(chunk_bytes=chunk, checkpoint_bytes=checkpoint,
+                         checkpoint_seconds=20, slice_seconds=180, stall_seconds=45,
+                         continuous_seconds=600, connect_seconds=15,
+                         file_copy_checkpoint_bytes=transfer.MIB)
+        self.h.server.cuts = {cut}
+        # A controlled delay separates the jobs' actual work from fixture setup and fast disk-cache effects.
+        self.h.server.throttle = 0.003
+        remote_id = 'network'
+        remote = self.h.start(remote_id, digest=expected)
+        self.assertEqual(remote['status'], 'queued', remote)
+        local = self.queue('copy', local_source.name, 'local-independent.mkv')
+        recorded = []
+        remote_path = self.root / 'network.mkv'
+        for _ in range(4):
+            rows = self.scheduler_round(budget=90)
+            download = next((row for row in rows if row.get('uid') == remote_id), None) or self.h.call('status', remote_id)
+            copy = next((row for row in rows if row.get('id') == local['id']), None) or self.get(local['id'])
+            recorded.append((self.offset(copy), download['downloaded']))
+            if download['downloaded'] == cut and download['status'] == 'retrying':
+                break
+            self.assertLessEqual(download['downloaded'], cut, download)
+            self.assertNotIn(download['status'], {'failed', 'paused', 'completed'}, download)
+        else:
+            self.fail(f'Remote did not reach controlled interruption: {recorded}')
+        request_index = len(self.h.server.requests)
+        self.assertFalse(remote_path.exists())
+        self.assertEqual((self.root / 'network.mkv.part').stat().st_size, cut)
+        self.evidence('real_remote_interruption', size=total, durable_offset=cut,
+                      destination_not_visible=True, progress_samples=recorded)
+        self.h.server.stop_at = cut
+        self.h.server.hold = cut
+        with subprocess.Popen(self.scheduled('--budget=90', '--steps=1'), env=self.h.env, cwd=transfer.ROOT,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                self.assertTrue(self.h.server.waiting.wait(90), 'Remote did not request the resumed range')
+                header = self.h.state / 'file-manager' / 'durable' / 'jobs' / (local['id'] + '.job')
+                before = json.loads(header.read_bytes())
+                self.assertIn(before['state'], OWNER_ACTIONS)
+                after = self.call('step', local['id'], 4)
+                self.assertIsNotNone(after)
+                self.assertTrue(self.offset(after) > self.offset(before) or
+                                after['verified_bytes'] > before['verified_bytes'] or
+                                after['state'] == 'completed', (before, after))
+                recorded.append((self.offset(after), cut))
+                self.assertEqual((self.root / 'network.mkv.part').stat().st_size, cut)
+            finally:
+                self.h.server.release.set()
+                _, err = process.communicate(timeout=240)
+        self.assertEqual(process.returncode, 0, err.decode('utf-8', 'replace'))
+        self.assertEqual(self.h.server.requests[request_index][0], cut)
+        network = self.h.finish(remote_id)
+        self.assertEqual(network['status'], 'completed', network)
+        self.assertEqual(remote_path.stat().st_size, total)
+        network_digest = transfer.digest(remote_path)
+        self.assertEqual(network_digest, expected)
+        self.assertEqual(self.h.server.bytes_sent, total)
+        self.evidence('real_remote_acceptance', size=total, resume_offset=cut, remaining=total - cut,
+                      source_sha256=expected, download_sha256=network_digest, duplicate_bytes=self.h.server.bytes_sent - total)
+        file_copy = self.finish(local['id'])
+        self.assertEqual(file_copy['state'], 'completed')
+        independent = self.root / 'local-independent.mkv'
+        self.assertEqual((remote_path.stat().st_size, independent.stat().st_size), (total, local_size))
+        local_digest = transfer.digest(independent)
+        self.assertEqual((network_digest, local_digest), (expected, local_expected))
+        self.assertEqual(self.h.server.bytes_sent, total)
+        self.evidence('real_remote_and_independent_copy', size=total, source_sha256=expected,
+                      download_sha256=network_digest, copy_size=local_size, local_source_sha256=local_expected,
+                      copy_sha256=local_digest, resume_offset=cut,
+                      remaining=total - cut, duplicate_bytes=self.h.server.bytes_sent - total,
+                      physical=True, both_progressed=True, shared_cron_scheduler=True,
+                      copy_progress_during_held_range=True, progress_samples=recorded)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--scratch', default=tempfile.gettempdir())
+    parser.add_argument('--size', default=200 * transfer.MIB, type=int,
+                        help='physical fixture bytes for local and loopback tests, default 200 MiB')
+    parser.add_argument('--evidence', help='append successful JSON evidence records to this file')
+    OPTIONS, tests = parser.parse_known_args()
+    if OPTIONS.size < 4 * transfer.MIB or OPTIONS.size % (4 * transfer.MIB):
+        parser.error('acceptance size must be a positive multiple of 4 MiB')
+    transfer.OPTIONS = OPTIONS
+    unittest.main(argv=[__file__, *tests], verbosity=2)

@@ -1,0 +1,18 @@
+.uploads { max-width: 1150px; }
+.uploads button { cursor: pointer; }
+.upload-setup { display: grid; gap: .75rem; }
+.upload-destination, .upload-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.upload-destination input { flex: 1 1 14rem; min-width: 0; }
+#upload-drop { display: grid; gap: .5rem; border: 1px dashed #819bc0; border-radius: .75rem; padding: 1rem; }
+#upload-drop[data-active] { background: #e7f2ff; }
+.upload-toolbar { margin-top: 1rem; }
+.upload-card { padding: .9rem; margin-block: .75rem; border: 1px solid #d5e0ed; border-radius: .8rem; background: #f7fafc; }
+.upload-card h2 { font-size: 1rem; margin-top: 0; }
+.upload-card p { margin-block: .45rem; overflow-wrap: anywhere; }
+.upload-card progress { width: 100%; accent-color: #14539a; }
+.upload-card .upload-toolbar { margin-top: .55rem; }
+.upload-error { color: #a52928; }
+#upload-folders { width: min(94vw, 36rem); border: 1px solid #b2c2d5; border-radius: .8rem; }
+#upload-folders::backdrop { background: #23375a90; }
+#upload-picker-list { display: grid; gap: .35rem; max-height: 45vh; overflow-y: auto; margin-block: .6rem; }
+.upload-path { direction: ltr; text-align: start; overflow-wrap: anywhere; }

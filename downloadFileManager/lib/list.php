@@ -1,0 +1,161 @@
+<?php
+declare(strict_types=1);
+
+function renderFileList(array $items, string $currentPath, string $csrf): void
+{
+?>
+<table class="file-table">
+    <thead>
+    <tr>
+        <th scope="col"><input type="checkbox" id="page-select" aria-label="<?= th('انتخاب همهٔ موارد این صفحه') ?>"></th>
+        <th><?= th('نام') ?></th>
+        <th><?= th('نوع') ?></th>
+        <th><?= th('حجم') ?></th>
+        <th><?= th('آخرین تغییر') ?></th>
+        <th><?= th('عملیات') ?></th>
+    </tr>
+    </thead>
+    <tbody>
+    <?php if (empty($items)): ?>
+        <tr>
+            <td colspan="6" class="empty"><?= th('موردی یافت نشد') ?></td>
+        </tr>
+    <?php else: ?>
+        <?php foreach ($items as $item): ?>
+            <?php
+            $relativePath = $item['relative'];
+            $downloadLink = $item['is_dir'] ? '' : build_file_url(getParentRelativePath($relativePath), $item['name']);
+            $guard = managerGuard($relativePath, $item['identity'], $csrf);
+            ?>
+            <tr data-path="<?= e($relativePath) ?>" data-guard="<?= e($guard) ?>" data-name="<?= e($item['name']) ?>" data-size="<?= $item['is_dir'] ? '' : (int)$item['size'] ?>" data-link="<?= e($downloadLink) ?>" data-modified="<?= e(date('Y-m-d H:i:s', (int)$item['mtime'])) ?>" data-folder="<?= $item['is_dir'] ? '1' : '0' ?>">
+                <td><input class="item-select" type="checkbox" aria-label="<?= e(t('انتخاب ') . $item['name']) ?>"></td>
+                <td>
+                    <?php if ($item['is_dir']): ?>
+                        <a href="?<?= e(buildQuery(['path' => $relativePath])) ?>" class="item-link folder">
+                            📁 <?= e($item['name']) ?>
+                        </a>
+                    <?php else: ?>
+                        <span class="item-link file">📄 <?= e($item['name']) ?></span>
+                    <?php endif; ?>
+                    <?php if (getParentRelativePath($relativePath) !== $currentPath): ?>
+                        <a class="item-parent" href="?<?= e(buildQuery(['path'=>getParentRelativePath($relativePath)])) ?>"><bdi><?= e(getParentRelativePath($relativePath)) ?></bdi></a>
+                    <?php endif; ?>
+                </td>
+                <td><?= $item['is_dir'] ? t('پوشه') : t('فایل') ?></td>
+                <td><?= $item['is_dir'] ? '-' : e(formatBytes((int)$item['size'])) ?></td>
+                <td><?= $item['mtime'] ? e(date('Y-m-d H:i:s', (int)$item['mtime'])) : '-' ?></td>
+                <td>
+                    <details class="item-menu"><summary aria-label="<?= e(t('عملیات ') . $item['name']) ?>">⋯</summary><div class="actions">
+                        <button type="button" class="btn small secondary item-info"><?= th('مشخصات') ?></button>
+
+                        <?php if (!$item['is_dir']): ?>
+                            <a class="btn small" href="downloadAction.php?<?= e(buildQuery(['file' => $relativePath])) ?>">دانلود</a>
+                            <a class="btn small secondary" href="<?= e($downloadLink) ?>" target="_blank" rel="noopener noreferrer"><?= th('لینک عمومی') ?></a>
+                            <button type="button" class="copy-download-link"><?= th('کپی لینک') ?></button>
+                        <?php endif; ?>
+                        <button type="button" class="copy-file-path"><?= th('کپی مسیر') ?></button>
+                        <button type="button" class="rename-btn"><?= th('تغییر نام') ?></button>
+                        <button type="button" class="copy-btn"><?= th('کپی') ?></button>
+                        <button type="button" class="move-btn"><?= th('انتقال') ?></button>
+                        <button type="button" class="delete-btn"><?= th('انتقال به سطل زباله') ?></button>
+                    </div></details>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+    <?php endif; ?>
+    </tbody>
+</table>
+<?php
+}
+
+function renderFileModal(string $currentPath, string $csrf): void
+{
+?>
+<div id="modal" class="modal hidden">
+    <div class="modal-content">
+        <button type="button" class="modal-close" id="modal-close">×</button>
+        <h3 id="modal-title"><?= th('عملیات') ?></h3>
+
+        <form method="post" action="actions.php" id="modal-form">
+            <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
+            <input type="hidden" name="action" id="modal-action">
+            <input type="hidden" name="item_path" id="modal-item-path">
+            <input type="hidden" name="item_guard" id="modal-item-guard">
+            <input type="hidden" name="current_path" value="<?= e($currentPath) ?>">
+
+            <div class="form-group" id="name-group">
+                <label for="new_name"><?= th('نام جدید') ?></label>
+                <input type="text" maxlength="235" name="new_name" id="new_name">
+            </div>
+
+            <div class="form-group" id="target-group">
+                <label for="target_path"><?= th('مسیر نسبی پوشهٔ مقصد') ?></label>
+                <input type="text" maxlength="1000" name="target_path" id="target_path" placeholder="<?= th('مثلاً folder1/subfolder') ?>" dir="auto">
+            </div>
+
+            <button type="submit" class="btn"><?= th('ثبت') ?></button>
+        </form>
+    </div>
+</div>
+<?php
+}
+
+function renderFileView(array $listing, string $path, array $options, string $csrf): void
+{
+    $current = '';
+?>
+<nav class="breadcrumbs" aria-label="<?= th('مسیر پوشه') ?>">
+    <a href="?path="><?= th('پوشهٔ اصلی') ?></a>
+    <?php foreach ($path === '' ? [] : explode('/', $path) as $component): ?>
+        <?php $current = $current === '' ? $component : $current . '/' . $component; ?>
+        <span aria-hidden="true">‹</span> <a href="?<?= e(buildQuery(['path'=>$current])) ?>"><bdi><?= e($component) ?></bdi></a>
+    <?php endforeach; ?>
+    <?php if ($path !== ''): ?><a class="up-link" href="?<?= e(buildQuery(['path'=>getParentRelativePath($path)])) ?>"><?= th('↑ پوشهٔ والد') ?></a><?php endif; ?>
+</nav>
+<?php if ($listing['truncated']): ?><p class="alert caution"><?= th('نتیجهٔ محدود از') ?> <?= (int)$listing['visited'] ?> <?= th('عضو بررسی‌شده. برای دامنهٔ دقیق‌تر، پوشهٔ نزدیک‌تری انتخاب کنید.') ?></p><?php endif; ?>
+<div class="table-shell"><?php renderFileList($listing['items'], $path, $csrf); ?></div>
+<footer class="pager">
+    <span><?= count($listing['items']) ?> <?= th('مورد در این صفحه ·') ?> <?= (int)$listing['total'] ?> <?= th('نتیجهٔ') ?> <?= $listing['truncated'] ? t('بررسی‌شده') : t('یافت‌شده') ?></span>
+    <nav aria-label="<?= th('صفحه‌بندی') ?>">
+        <?php $query = ['path'=>$path] + array_diff_key($options, ['page'=>true]); ?>
+        <?php if ($listing['page'] > 1): ?><a href="?<?= e(buildQuery($query + ['page'=>$listing['page'] - 1])) ?>"><?= th('قبلی') ?></a><?php endif; ?>
+        <span><?= th('صفحهٔ') ?> <?= (int)$listing['page'] ?> <?= th('از') ?> <?= (int)$listing['pages'] ?></span>
+        <?php if ($listing['page'] < $listing['pages']): ?><a href="?<?= e(buildQuery($query + ['page'=>$listing['page'] + 1])) ?>"><?= th('بعدی') ?></a><?php endif; ?>
+    </nav>
+</footer>
+<?php
+}
+
+function renderFileFilters(string $path, array $options): void
+{
+    $choices = [
+        'scope'=>[t('دامنه'),['folder'=>t('همین پوشه'),'tree'=>t('همراه زیرپوشه‌ها')]],
+        'match'=>[t('تطابق'),['contains'=>t('بخشی از نام'),'exact'=>t('نام کامل'),'extension'=>t('پسوند')]],
+        'type'=>[t('نوع'),['all'=>t('همه'),'file'=>t('فایل'),'folder'=>t('پوشه'),'video'=>t('ویدیو'),'audio'=>t('صدا'),'subtitle'=>t('زیرنویس'),'archive'=>t('فشرده'),'image'=>t('تصویر')]],
+        'sort'=>[t('مرتب‌سازی'),['name'=>t('نام'),'size'=>t('حجم'),'mtime'=>t('آخرین تغییر'),'type'=>t('پسوند')]],
+        'order'=>[t('ترتیب'),['asc'=>t('صعودی'),'desc'=>t('نزولی')]],
+        'limit'=>[t('در هر صفحه'),['25'=>t('۲۵'),'50'=>t('۵۰'),'100'=>t('۱۰۰'),'200'=>t('۲۰۰')]],
+    ];
+?>
+<form id="file-filters" method="get" class="filters">
+    <input type="hidden" name="path" value="<?= e($path) ?>">
+    <label class="search-label"><?= th('جستجو') ?><input type="search" name="q" maxlength="60" value="<?= e($options['q']) ?>" placeholder="<?= th('نام فایل یا پوشه') ?>"></label>
+    <button class="btn" type="submit"><?= th('اعمال') ?></button>
+    <details class="advanced-filters"><summary><?= th('مرتب‌سازی و فیلترها') ?></summary>
+        <div class="filters">
+    <?php foreach ($choices as $key => [$label,$values]): ?>
+        <label><?= e($label) ?><select name="<?= e($key) ?>">
+            <?php foreach ($values as $value => $title): ?>
+                <option value="<?= e((string)$value) ?>" <?= (string)$options[$key] === (string)$value ? 'selected' : '' ?>><?= e($title) ?></option>
+            <?php endforeach; ?>
+        </select></label>
+    <?php endforeach; ?>
+        <?php foreach (['ext'=>[t('پسوند'),'text'],'min'=>[t('کمینهٔ بایت'),'number'],'max'=>[t('بیشینهٔ بایت'),'number'],
+            'after'=>[t('از تاریخ'),'date'],'before'=>[t('تا تاریخ'),'date']] as $key => [$label,$type]): ?>
+            <label><?= e($label) ?><input name="<?= e($key) ?>" type="<?= e($type) ?>" min="0" value="<?= e((string)$options[$key]) ?>"></label>
+        <?php endforeach; ?>
+        </div>
+    </details>
+</form>
+<?php
+}
