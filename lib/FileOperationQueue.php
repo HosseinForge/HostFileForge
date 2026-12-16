@@ -376,7 +376,7 @@ final class FileOperationQueue
         return $trash;
     }
 
-    public static function overview(): array
+    public static function overview(bool $includeTrash = true, bool $includeCommands = false): array
     {
         $root = FileOperationStore::root();
         if ($root === null) {
@@ -386,13 +386,15 @@ final class FileOperationQueue
         $headers = FileOperationStore::headers($root);
         $days = FileOperationStore::retention($root);
         $busy = [];
-        foreach ($headers as $header) {
-            if (!self::terminal($header) && $header['trash_id'] !== null) {
-                $busy[$header['trash_id']] = true;
+        if ($includeTrash) {
+            foreach ($headers as $header) {
+                if (!self::terminal($header) && $header['trash_id'] !== null) {
+                    $busy[$header['trash_id']] = true;
+                }
             }
         }
         $trash = [];
-        foreach ($headers as $h) {
+        foreach ($includeTrash ? $headers : [] as $h) {
             if ($h['type'] !== 'trash' || $h['state'] !== 'completed' || isset($h['consumed_by'])) {
                 continue;
             }
@@ -411,7 +413,18 @@ final class FileOperationQueue
         $slot = LockManager::acquire('file-operation-runner');
         $workerBusy = $slot === null;
         LockManager::release($slot);
-        return ['jobs' => array_map(self::publicJob(...), $headers), 'trash' => $trash,
+        $jobs = array_map(static function (array $header) use ($root, $includeCommands): array {
+            $job = self::publicJob($header);
+            if ($includeCommands && in_array($job['state'], ['queued','running','retry_wait'], true)) {
+                try {
+                    $job['pending_command'] = FileOperationStore::commandRequest($root, $job['id']);
+                } catch (JobError $failure) {
+                    $job['pending_command'] = 'unknown';
+                }
+            }
+            return $job;
+        }, $headers);
+        return ['jobs' => $jobs, 'trash' => $trash,
             'retention_days' => $days, 'worker_busy' => $workerBusy];
     }
 

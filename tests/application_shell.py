@@ -1,6 +1,7 @@
 """Verify the authenticated dashboard and shared shell using small loopback fixtures."""
 
 import argparse
+import errno
 import hashlib
 import http.cookiejar
 import json
@@ -75,10 +76,124 @@ class Shell(unittest.TestCase):
         path.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 32, 32, 8, 2, 0, 0, 0))
                          + chunk(b'IDAT', zlib.compress(b''.join(rows))) + chunk(b'IEND', b''))
         if created:
-            self.addCleanup(folder.rmdir)
+            def remove_branding_folder():
+                try:
+                    folder.rmdir()
+                except OSError as error:
+                    if error.errno not in (errno.ENOENT, errno.ENOTEMPTY) and getattr(error,'winerror',None) != 145:
+                        raise
+            self.addCleanup(remove_branding_folder)
         self.addCleanup(path.unlink, missing_ok=True)
         self.h.configure(site_name=BRANDS[index], site_url='https://example.com/studio',
                          site_logo_url=f'assets/site-branding/{name}', site_favicon_url=f'assets/site-branding/{name}')
+
+    def configure_environment(self):
+        if not OPTIONS.transfer_metrics:
+            return
+        probe = self.h.path / 'transfer-metrics.php'
+        probe.write_text("""<?php
+            $name = basename($_SERVER['SCRIPT_NAME'] ?? '');
+            if (in_array($name,['remote-downloader.php','uploads.php','operations.php'],true) && !isset($_GET['view'])) {
+                $page = $name === 'operations.php' && ($_GET['tab'] ?? '') === 'trash' ? 'trash' : $name;
+                register_shutdown_function(static function () use ($page): void {
+                    $facts = ['page'=>$page,'peak_php_bytes'=>memory_get_peak_usage(true),
+                        'php_response_ms'=>round((microtime(true) - $_SERVER['REQUEST_TIME_FLOAT']) * 1000,2)];
+                    file_put_contents(getenv('HFF_TRANSFER_METRICS'),json_encode($facts) . PHP_EOL,FILE_APPEND | LOCK_EX);
+                });
+            }
+        """, encoding='utf-8')
+        self.transfer_measurements = self.h.path / 'php-transfer-metrics.jsonl'
+        self.h.env['HFF_TRANSFER_METRICS'] = str(self.transfer_measurements)
+        self.php_additional_ini = ['-d', 'auto_prepend_file=' + str(probe)]
+
+    def transfer_fixtures(self):
+        size = 3 * transfer.MIB + 128
+        expected = self.h.source(size)
+        self.h.configure(upload_max_chunk_bytes=65536)
+        self.h.server.expired_signatures.add('expired-fixture')
+        items = {}
+        upload_data = b'mobile upload fixture\n' * 11000
+        for width in (320,390):
+            root = self.h.downloads / f'transfer-{width}'
+            root.mkdir()
+            name = f'mobile-upload-{width}.mkv'
+            upload = self.h.path / name
+            upload.write_bytes(upload_data)
+            wrong = self.h.path / 'wrong' / name
+            wrong.parent.mkdir(exist_ok=True)
+            wrong.write_bytes(b'X' + upload_data[1:])
+            for path, data in [(f'inventory-{width}/subdir/inventory.mkv', b'inventory'),
+                               (f'merge-src-{width}/same.mkv', b'new'), (f'merge-dst-{width}/same.mkv', b'keep'),
+                               (f'restore-{width}.mkv', b'restored'), (f'purge-{width}.mkv', b'purged')]:
+                location = self.h.downloads / path
+                location.parent.mkdir(parents=True,exist_ok=True)
+                location.write_bytes(data)
+            items[str(width)] = {'upload':str(upload),'wrong':str(wrong)}
+        (self.h.downloads / 'recover-fixture.mkv').write_bytes(b'recovery')
+        inventory = self.h.downloads / 'active-inventory'
+        for group in range(10):
+            branch = inventory / f'group-{group}'
+            branch.mkdir(parents=True)
+            for index in range(205):
+                (branch / f'entry-{index:03}.mkv').touch()
+        seed = """
+            require 'bootstrap.php';
+            StorageInitializer::ensure();
+            $jobs = [];
+            foreach ([320,390] as $width) {
+                $move = FileOperationQueue::enqueue('move','inventory-' . $width,'moved-inventory-' . $width);
+                $source = 'merge-src-' . $width;
+                $target = 'merge-dst-' . $width;
+                $preview = FileOperationQueue::preview('copy',$source,$target,'merge_skip','browser-fixture');
+                $merge = FileOperationQueue::enqueue('copy',$source,$target,csrf:'browser-fixture',
+                    conflictPolicy:'merge_skip',previewToken:$preview['preview_token']);
+                $jobs[$width] = ['move'=>$move['id'],'merge'=>$merge['id']];
+                foreach (['restore','purge'] as $name) {
+                    $trash = FileOperationQueue::enqueue('trash',$name . '-' . $width . '.mkv',null);
+                    for ($i = 0; $i < 10; $i++) {
+                        $step = FileOperationQueue::step($trash['id']);
+                        if ($step['state'] === 'completed') break;
+                    }
+                    if ($step['state'] !== 'completed') throw new RuntimeException('Fixture trash did not complete');
+                    $jobs[$width][$name] = $trash['id'];
+                }
+            }
+            $recover = FileOperationQueue::enqueue('copy','recover-fixture.mkv','recover-target.mkv');
+            for ($n = 0; $n < 10; $n++) {
+                $state = FileOperationQueue::step($recover['id'],null,static function (string $point): void {
+                    if ($point === 'before_publish') throw new JobError('fixture_recovery','Synthetic publication recovery.');
+                });
+                if ($state['state'] === 'recovery_required') break;
+            }
+            if ($state['state'] !== 'recovery_required') throw new RuntimeException('Fixture recovery state was not recorded');
+            $large = FileOperationQueue::enqueue('move','active-inventory','active-inventory-target');
+            $scan = FileOperationQueue::step($large['id'],microtime(true) + 10);
+            if ($scan['phase'] !== 'scan_move' || ($scan['inventory_entries'] ?? 0) <= 1) {
+                throw new RuntimeException('Fixture inventory checkpoint did not yield');
+            }
+            echo json_encode(['jobs'=>$jobs,'recovery'=>$recover['id'],'inventory'=>$large['id']]);
+        """
+        result = subprocess.run([transfer.PHP,'-r',seed],cwd=transfer.ROOT,env=self.h.env,capture_output=True,timeout=80)
+        self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace'))
+        data = json.loads(result.stdout)
+        data.update({'files':items,'origin':self.h.origin,'size':size,'sha':expected})
+        return data
+
+    def fixture_transfer_history(self):
+        script = """
+            require 'bootstrap.php';
+            $downloader = new Downloader();
+            for ($i = 0; $i < 40; $i++) {
+                $downloader->create('history-' . $i,$argv[1],'','history-' . $i . '.mkv','');
+                if ($i < 36) $downloader->pause('history-' . $i);
+            }
+            for ($i = 0; $i < 5; $i++) {
+                Uploads::begin('bench-upload-' . $i . '.mkv','',20,hash('sha256','fixture'),str_pad((string)$i,32,'0'));
+            }
+        """
+        result = subprocess.run([transfer.PHP,'-r',script,'--',self.h.origin + '/media.mkv'],
+                                cwd=transfer.ROOT,env=self.h.env,capture_output=True,timeout=80)
+        self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace'))
 
     def fixture_jobs(self):
         self.h.server.source.write_bytes(b'small synthetic transfer')
@@ -176,6 +291,9 @@ class Shell(unittest.TestCase):
             self.skipTest('Set --chrome to a local Chromium executable')
         self.configure_brand(OPTIONS.brand)
         self.fixture_jobs()
+        if OPTIONS.transfer_metrics:
+            self.fixture_transfer_history()
+        transfer_fixture = self.transfer_fixtures() if OPTIONS.transfers_only else None
         if OPTIONS.file_manager or OPTIONS.file_manager_only:
             for width in (320, 390):
                 folder = self.h.downloads / f'work-{width}'
@@ -207,8 +325,10 @@ class Shell(unittest.TestCase):
         result = subprocess.run([shutil.which('node') or 'node', str(runner), self.url, OPTIONS.chrome,
                                  str(profile), OPTIONS.output or '', OPTIONS.axe or '',
                                  'matrix' if OPTIONS.matrix else 'smoke',
-                                 'file-manager-only' if OPTIONS.file_manager_only else 'file-manager' if OPTIONS.file_manager else ''],
-                                input=json.dumps({'password': self.password, 'brand': BRANDS[OPTIONS.brand]}).encode(),
+                                 'transfers-only' if OPTIONS.transfers_only else 'transfer-metrics' if OPTIONS.transfer_metrics
+                                 else 'file-manager-only' if OPTIONS.file_manager_only else 'file-manager' if OPTIONS.file_manager else ''],
+                                input=json.dumps({'password': self.password, 'brand': BRANDS[OPTIONS.brand],
+                                                  'transfers':transfer_fixture}).encode(),
                                 capture_output=True, timeout=350)
         self.assertEqual(result.returncode, 0, (result.stderr + result.stdout).decode(errors='replace'))
         if OPTIONS.file_manager or OPTIONS.file_manager_only:
@@ -221,6 +341,23 @@ class Shell(unittest.TestCase):
                 self.assertFalse((folder / 'گزارش-beta.srt').exists())
                 self.assertEqual((folder / 'merge-b' / 'merge-a' / 'same.srt').read_bytes(), b'replacement')
                 self.assertEqual((folder / 'merge-skip' / 'merge-a' / 'same.srt').read_bytes(), b'untouched')
+        if transfer_fixture:
+            for width in (320,390):
+                folder = self.h.downloads / f'transfer-{width}'
+                digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+                self.assertEqual(digest(folder / f'mobile-remote-{width}.mkv'), transfer_fixture['sha'])
+                self.assertEqual(digest(folder / f'mobile-upload-{width}.mkv'), digest(Path(transfer_fixture['files'][str(width)]['upload'])))
+                self.assertEqual((folder / f'restore-{width}.mkv').read_bytes(), b'restored')
+                self.assertTrue((self.h.downloads / f'moved-inventory-{width}' / 'subdir' / 'inventory.mkv').is_file())
+                self.assertEqual((self.h.downloads / f'merge-dst-{width}' / 'same.mkv').read_bytes(), b'keep')
+                self.assertFalse((self.h.downloads / f'purge-{width}.mkv').exists())
+                self.assertFalse(list(self.h.state.rglob('trash/' + transfer_fixture['jobs'][str(width)]['purge'])))
+            self.assertEqual(digest(self.h.downloads / 'mobile-expired.mkv'),transfer_fixture['sha'])
+            self.assertEqual((self.h.downloads / 'mobile-unknown.mkv').read_bytes(),b'bounded binary sample')
+        if OPTIONS.transfer_metrics and OPTIONS.output:
+            records = [json.loads(line) for line in self.transfer_measurements.read_text().splitlines()]
+            self.assertEqual({row['page'] for row in records},{'remote-downloader.php','uploads.php','operations.php','trash'})
+            (Path(OPTIONS.output) / 'php-transfer-metrics.json').write_text(json.dumps(records,indent=2),encoding='utf-8')
         print(result.stdout.decode().strip())
 
     def test_listing_benchmark(self):
@@ -278,6 +415,8 @@ if __name__ == '__main__':
     parser.add_argument('--matrix', action='store_true')
     parser.add_argument('--file-manager', action='store_true')
     parser.add_argument('--file-manager-only', action='store_true')
+    parser.add_argument('--transfers-only', action='store_true')
+    parser.add_argument('--transfer-metrics', action='store_true')
     parser.add_argument('--benchmark', action='store_true')
     parser.add_argument('--scratch', default=tempfile.gettempdir())
     parser.add_argument('--brand', type=int, choices=range(len(BRANDS)), default=0)

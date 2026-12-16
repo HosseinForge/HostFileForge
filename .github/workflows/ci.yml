@@ -137,3 +137,10 @@ jobs:
           python tests/application_shell.py \
             --chrome "$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell" \
             --axe "$RUNNER_TEMP/axe.min.js" --file-manager
+      - name: Unified transfer and Trash touch workflows
+        env:
+          HFF_TEST_CHROME_NO_SANDBOX: '1'
+        run: |
+          python tests/application_shell.py \
+            --chrome "$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell" \
+            --axe "$RUNNER_TEMP/axe.min.js" --transfers-only Shell.test_browser

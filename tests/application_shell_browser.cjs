@@ -155,7 +155,8 @@ async function main() {
             const violations = report.axe.filter(result => result.violations.length);
             console.log(JSON.stringify({browser:report.browser, layouts:report.layouts.length, overflow:overflow.slice(0,8),
                 overflowCount:overflow.length, axe:report.axe.length, violations, interactions:report.interactions, performance:report.performance,
-                fileManager:report.fileManager && {...report.fileManager,layout:report.fileManager.layout.length}, external:[...external], errors}));
+                fileManager:report.fileManager && {...report.fileManager,layout:report.fileManager.layout.length},
+                transfers:report.transfers,external:[...external], errors}));
             assert.deepEqual([...external],[]);
             assert.deepEqual(errors,[]);
             assert.equal(overflow.length,0,'Viewport overflow');
@@ -186,10 +187,16 @@ async function main() {
         await viewport(1440, 960);
         await call('Page.navigate', {url: new URL('dashboard.php', base).href});
         await waitPage('login.php', '.login-form');
-        if (feature === 'file-manager-only') {
+        if (['file-manager-only','transfers-only','transfer-metrics'].includes(feature)) {
             await signIn(fixture.password);
             await waitPage('dashboard.php','.hff-overview');
-            await fileManager();
+            if (feature === 'file-manager-only') await fileManager();
+            else {
+                const transfers = require('./unified_transfer_browser.cjs');
+                const tools = {call,evaluate,navigate,viewport,language,preference,capture,checkLayout,axe,eventually,key,report,base};
+                if (feature === 'transfers-only') report.transfers = await transfers.workflows(tools,fixture.transfers);
+                else report.performance = await transfers.measure(tools);
+            }
             await finish();
             return;
         }

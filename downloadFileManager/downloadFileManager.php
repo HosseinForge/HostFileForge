@@ -99,6 +99,7 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
     <header class="fm-header"><h1><?= th('مدیریت فایل') ?></h1><div class="fm-header-actions">
         <button type="button" class="btn" data-command="mkdir"><?= ApplicationShell::icon('plus') ?><?= th('پوشهٔ جدید') ?></button>
         <a class="fm-button" data-folder-href="uploads.php" href="uploads.php?<?= e(buildQuery(['path' => $currentPath])) ?>"><?= ApplicationShell::icon('upload') ?><?= th('آپلود فایل') ?></a>
+        <a class="fm-button" data-folder-href="../remote-downloader.php" href="../remote-downloader.php?<?= e(buildQuery(['path' => $currentPath])) ?>"><?= ApplicationShell::icon('download') ?><?= th('دانلود جدید') ?></a>
         </div></header>
     <div id="current-path" data-path="<?= e($currentPath) ?>" hidden></div>
 

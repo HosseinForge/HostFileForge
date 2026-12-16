@@ -26,53 +26,76 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
     <title><?= SiteBranding::title(t('مدیریت آپلودها')) ?></title>
     <link rel="stylesheet" href="assets/css/style.css">
     <link rel="stylesheet" href="assets/css/uploads.css">
+    <?php ApplicationShell::head(); ?>
+    <?php require_once dirname(__DIR__) . '/lib/TransferConsole.php'; TransferConsole::head(); ?>
     <script defer src="assets/js/upload-hash.js"></script>
     <script defer src="assets/js/uploads.js"></script>
-    <?php ApplicationShell::head(); ?>
 </head>
 <body class="localized-page hff-page">
 <?php ApplicationShell::start('uploads'); ?>
-<main class="container uploads">
-    <header class="top-bar">
+<main class="container uploads transfer-console transfer-uploads">
+    <header class="transfer-heading">
         <h1><?= th('مدیریت آپلودها') ?></h1>
-        <div class="hff-context-links">
-            <a href="downloadFileManager.php?<?= e(buildQuery(['path' => $path])) ?>"><?= th('مدیریت فایل') ?></a>
+        <div class="transfer-controls">
+            <a class="transfer-button" id="upload-open-folder" href="downloadFileManager.php?<?= e(buildQuery(['path' => $path])) ?>"><?= ApplicationShell::icon('folder') ?><?= th('مدیریت فایل') ?></a>
+            <button type="button" id="upload-refresh"><?= ApplicationShell::icon('refresh') ?><?= th('بازخوانی وضعیت') ?></button>
         </div>
     </header>
-    <p><?= th('پس از بستن مرورگر بایت تازه‌ای ارسال نمی‌شود. برای ادامه، همان فایل را دوباره انتخاب کنید. Worker فایل‌های کامل را بررسی و منتشر می‌کند.') ?></p>
-    <section class="upload-setup" aria-label="<?= th('انتخاب فایل و مقصد') ?>">
-        <div class="upload-destination">
-            <label for="upload-folder"><?= th('پوشهٔ مقصد') ?></label>
-            <input id="upload-folder" value="<?= e($path) ?>" placeholder="<?= th('ریشهٔ دانلود') ?>" maxlength="760">
-            <button type="button" id="upload-picker"><?= th('انتخاب پوشه') ?></button>
-            <button type="button" id="upload-mkdir"><?= th('ساخت پوشهٔ مقصد') ?></button>
-        </div>
-        <div id="upload-drop">
-            <label for="upload-files"><?= th('انتخاب یا رها کردن فایل‌ها') ?></label>
-            <input id="upload-files" type="file" multiple>
-            <label id="upload-directory-option" hidden><?= th('انتخاب پوشه') ?>
-                <input id="upload-directory" type="file" webkitdirectory multiple>
-            </label>
-        </div>
-    </section>
-    <div class="upload-toolbar">
-        <button type="button" id="upload-start"><?= th('شروع صف') ?></button>
-        <button type="button" id="upload-pause-all"><?= th('توقف همه') ?></button>
-        <button type="button" id="upload-cancel-all"><?= th('لغو همه') ?></button>
-        <button type="button" id="upload-hide-completed"><?= th('پنهان کردن تکمیل‌شده‌ها') ?></button>
-        <button type="button" id="upload-refresh"><?= th('بازخوانی وضعیت') ?></button>
+    <div class="transfer-split">
+        <section class="transfer-panel" aria-labelledby="upload-setup-title">
+            <header class="transfer-section-heading"><h2 id="upload-setup-title"><?= th('انتخاب فایل و مقصد') ?></h2></header>
+            <div class="transfer-panel-body transfer-fields">
+                <label for="upload-folder"><span><?= th('پوشهٔ مقصد') ?></span>
+                    <input id="upload-folder" dir="ltr" value="<?= e($path) ?>" placeholder="<?= th('ریشهٔ دانلود') ?>" maxlength="760">
+                </label>
+                <div class="transfer-controls">
+                    <button type="button" id="upload-picker"><?= th('انتخاب پوشه') ?></button>
+                    <button type="button" id="upload-mkdir"><?= th('ساخت پوشهٔ مقصد') ?></button>
+                </div>
+                <div id="upload-drop">
+                    <label for="upload-files"><span><?= ApplicationShell::icon('upload') ?> <?= th('انتخاب یا رها کردن فایل‌ها') ?></span>
+                        <input id="upload-files" type="file" multiple>
+                    </label>
+                    <label id="upload-directory-option" hidden><?= th('انتخاب پوشه') ?>
+                        <input id="upload-directory" type="file" webkitdirectory multiple>
+                    </label>
+                </div>
+                <div class="transfer-controls">
+                    <button type="button" class="btn" id="upload-start"><?= th('شروع صف') ?></button>
+                </div>
+                <p class="transfer-quiet"><?= th('پس از بستن مرورگر بایت تازه‌ای ارسال نمی‌شود. برای ادامه، همان فایل را دوباره انتخاب کنید. Worker فایل‌های کامل را بررسی و منتشر می‌کند.') ?></p>
+                <?php TransferConsole::worker(); ?>
+            </div>
+        </section>
+        <section class="transfer-panel" aria-labelledby="upload-list-title">
+            <header class="transfer-section-heading">
+                <h2 id="upload-list-title"><?= th('صف و تاریخچهٔ آپلود') ?></h2>
+                <div class="transfer-controls">
+                    <button type="button" id="upload-pause-all"><?= th('توقف همه') ?></button>
+                    <button type="button" id="upload-cancel-all"><?= th('لغو همه') ?></button>
+                </div>
+            </header>
+            <div class="transfer-panel-body transfer-controls">
+                <label><input id="upload-hide-completed" type="checkbox"> <?= th('پنهان کردن تکمیل‌شده‌ها') ?></label>
+                <p id="upload-notice" class="transfer-feedback" role="status"><?= th('transfer.loading') ?></p>
+            </div>
+            <section id="upload-rows" aria-labelledby="upload-list-title">
+                <div class="transfer-section-heading">
+                    <h3><?= th('transfer.localFiles') ?></h3>
+                    <p id="upload-local-count" class="transfer-quiet"></p>
+                </div>
+                <div id="upload-local" class="transfer-grid"></div>
+                <p id="upload-local-empty" class="transfer-panel-body transfer-quiet"><?= th('transfer.emptyLocal') ?></p>
+                <div class="transfer-section-heading">
+                    <h3><?= th('transfer.serverUploads') ?></h3>
+                    <p id="upload-persistent-count" class="transfer-quiet"></p>
+                </div>
+                <div id="upload-persistent" class="transfer-grid"></div>
+                <p id="upload-persistent-empty" class="transfer-panel-body transfer-quiet"><?= th('transfer.emptyUploads') ?></p>
+            </section>
+        </section>
     </div>
-    <p id="upload-notice" role="status"></p>
-    <section id="upload-rows" aria-label="<?= th('صف و تاریخچهٔ آپلود') ?>"></section>
-    <dialog id="upload-folders">
-        <h2><?= th('پوشهٔ مقصد آپلود') ?></h2>
-        <p id="upload-picker-path"></p>
-        <div id="upload-picker-list"></div>
-        <button type="button" id="upload-picker-up"><?= th('پوشهٔ بالاتر') ?></button>
-        <button type="button" id="upload-picker-next"><?= th('صفحهٔ بعد') ?></button>
-        <button type="button" id="upload-picker-select"><?= th('انتخاب این پوشه') ?></button>
-        <form method="dialog"><button><?= th('بستن') ?></button></form>
-    </dialog>
+    <?php TransferConsole::dialogs(); ?>
 </main>
 <?php ApplicationShell::end(); ?>
 </body>

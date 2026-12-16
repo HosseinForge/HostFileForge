@@ -1416,9 +1416,12 @@ final class Downloader
             'speed_bps' => $speed, 'eta_seconds' => $speed > 0 && $total !== null ? max(0, (int)(($total - $bytes) / $speed)) : null,
             'attempt' => $job['attempt'], 'retry_count' => $job['failures'], 'max_attempts' => FILMBAZ['max_retries'],
             'next_attempt_at' => $job['next_attempt_at'], 'updated_at' => $job['updated_at'],
+            'created_at' => $job['created_at'] ?? null,
             'heartbeat' => $job['heartbeat'], 'worker_active' => $active, 'cancelled' => $status === 'cancelled',
             'lease_until' => $active ? ($job['lease_until'] ?? null) : null,
             'can_resume' => $resumable, 'can_replace_url' => $resumable && !$job['verified'],
+            'can_pause' => in_array($job['status'], self::ACTIVE, true),
+            'can_cancel' => in_array($job['status'], self::ACTIVE, true),
             'transfer_mode' => $mode, 'continuous_required' => $continuous,
             'step_budget_seconds' => $job['verified'] ? FILMBAZ['slice_seconds']
                 : max(FILMBAZ['slice_seconds'], FILMBAZ['continuous_seconds']),

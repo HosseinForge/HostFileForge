@@ -54,7 +54,8 @@ class BrowserTest(unittest.TestCase):
             self.app = subprocess.Popen(
                 # Tests rewrite the private PHP fixture during a server run, sometimes within one timestamp tick.
                 [transfer.PHP, "-d", "opcache.enable=0", "-d", "session.save_path=" + str(self.sessions),
-                 "-d", "memory_limit=" + getattr(self, "php_memory_limit", "128M"), "-S", f"127.0.0.1:{port}",
+                 "-d", "memory_limit=" + getattr(self, "php_memory_limit", "128M"),
+                 *getattr(self, "php_additional_ini", []), "-S", f"127.0.0.1:{port}",
                  "-t", str(getattr(self, "document_root", transfer.ROOT))],
                 cwd=transfer.ROOT, env=self.h.env, stdout=subprocess.DEVNULL, stderr=errors,
             )
@@ -527,11 +528,7 @@ class BrowserTest(unittest.TestCase):
         size = 5 * transfer.MIB
         expected = self.h.source(size)
         self.h.server.hold = transfer.MIB
-        navigate(self.url + "login.php")
-        wait_for(lambda: evaluate("Boolean(document.querySelector('.login-form'))"))
-        evaluate("document.querySelector('#password').value=" + json.dumps(self.password) +
-                 ";document.querySelector('.login-form').requestSubmit()")
-        wait_for(lambda: evaluate("document.readyState === 'complete' && Boolean(document.querySelector('#downloadForm'))"))
+        self.chrome_login(evaluate,navigate)
         # A non-JSON success response must fail closed while leaving the persisted job recoverable.
         evaluate("""
             window.filmbazInvalidResponses = 0;
@@ -685,7 +682,9 @@ class BrowserTest(unittest.TestCase):
         """)
         self.assertTrue(evaluate("Boolean(document.querySelector('#new_name').validationMessage)"))
 
-        evaluate("document.querySelector('#modal-close').click(); document.querySelector('[data-command=mkdir]').click();")
+        evaluate("document.querySelector('#modal-close').click()")
+        wait_for(lambda: evaluate("Boolean(document.querySelector('#modal.hidden'))"))
+        evaluate("document.querySelector('[data-command=mkdir]').click()")
         wait_for(lambda: evaluate("document.querySelector('#operation-dialog').open"))
         evaluate("document.querySelector('#advanced-form [name=new_name]').value='مقصد آزمایشی'; document.querySelector('#advanced-form').requestSubmit();")
         wait_for(lambda: evaluate("document.querySelector('#operation-status').textContent.includes('ایجاد شد')"))
@@ -693,10 +692,12 @@ class BrowserTest(unittest.TestCase):
         evaluate("document.querySelector('#operation-close').click(); document.querySelector('tr[data-path=\"rapid.mkv\"] .item-select').click();")
         self.assertIn('۱ انتخاب',evaluate("document.querySelector('#selection-status').textContent"))
         evaluate("document.querySelector('[data-command=stash]').click(); [...document.querySelectorAll('a.folder')].find(link => link.textContent.includes('مقصد آزمایشی')).click();")
-        wait_for(lambda: evaluate("document.querySelector('#current-path').dataset.path === 'مقصد آزمایشی'"))
-        evaluate("document.querySelector('#paste-files').click(); [...document.querySelectorAll('#advanced-form button')].find(button => button.textContent === 'انتخاب پوشه').click();")
-        wait_for(lambda: evaluate("document.querySelector('#advanced-form').textContent.includes('انتخاب این پوشه')"))
-        evaluate("[...document.querySelectorAll('#advanced-form button')].find(button => button.textContent === 'انتخاب این پوشه').click(); document.querySelector('#advanced-form [name=run_mode]').value='direct'; document.querySelector('#advanced-form').requestSubmit();")
+        wait_for(lambda: evaluate("document.querySelector('#current-path')?.dataset.path === 'مقصد آزمایشی' && !document.querySelector('#paste-files').disabled"))
+        evaluate("document.querySelector('#paste-files').click()")
+        wait_for(lambda: evaluate("Boolean(document.querySelector('#operation-dialog[open] .fm-picker + button'))"))
+        evaluate("document.querySelector('#operation-dialog .fm-picker + button').click()")
+        wait_for(lambda: evaluate("Boolean(document.querySelector('#advanced-form .fm-picker > .fm-controls button:last-child'))"))
+        evaluate("document.querySelector('#advanced-form .fm-picker > .fm-controls button:last-child').click(); document.querySelector('#advanced-form [name=run_mode]').value='direct'; document.querySelector('#advanced-form').requestSubmit();")
         wait_for(lambda: evaluate("document.querySelector('#operation-status').textContent.includes('تمام موارد انجام شدند')"))
         wait_for(lambda: evaluate("document.querySelector('#file-view').textContent.includes('rapid.mkv')"))
         self.assertTrue((self.h.downloads / 'مقصد آزمایشی' / 'rapid.mkv').is_file())
@@ -714,13 +715,21 @@ class BrowserTest(unittest.TestCase):
                 destination.write_bytes(base64.b64decode(capture))
         self.assertEqual(client_errors, [])
 
+    def chrome_login(self,evaluate,navigate):
+        navigate(self.url + "login.php")
+        wait_for(lambda: evaluate("Boolean(document.querySelector('.login-form'))"))
+        if evaluate("document.documentElement.lang") != 'fa':
+            evaluate("document.querySelector('.hff-preferences').open=true;document.querySelector('.locale-selector button[value=fa]').click()")
+            wait_for(lambda: evaluate("document.documentElement.lang === 'fa' && Boolean(document.querySelector('.login-form'))"))
+        evaluate("document.querySelector('#username').value='admin';document.querySelector('#password').value=" + json.dumps(self.password) +
+                 ";document.querySelector('.login-form').requestSubmit()")
+        wait_for(lambda: evaluate("document.readyState === 'complete' && Boolean(document.querySelector('#hff-main'))"))
+        navigate(self.url + "remote-downloader.php")
+        wait_for(lambda: evaluate("document.readyState === 'complete' && Boolean(document.querySelector('#downloadForm'))"))
+
     def test_chrome_operations_layout_and_worker(self):
         command, evaluate, navigate, client_errors = self.chrome_session()
-        navigate(self.url + 'login.php')
-        wait_for(lambda: evaluate("Boolean(document.querySelector('.login-form'))"))
-        evaluate("document.querySelector('#password').value=" + json.dumps(self.password) +
-                 ";document.querySelector('.login-form').requestSubmit()")
-        wait_for(lambda: evaluate("document.readyState === 'complete' && Boolean(document.querySelector('#downloadForm'))"))
+        self.chrome_login(evaluate,navigate)
         (self.h.downloads / 'fixture.mkv').write_bytes(b'desktop and mobile fixture')
         (self.h.downloads / 'مقصد آزمایشی').mkdir()
         navigate(self.url + 'downloadFileManager/downloadFileManager.php')
@@ -749,10 +758,12 @@ class BrowserTest(unittest.TestCase):
             wait_for(lambda: evaluate(f"performance.timeOrigin !== {previous} && document.readyState === 'complete' && Boolean(document.querySelector('[data-queue-id]'))"))
         wait_for(lambda: evaluate("document.querySelector('[data-queue-id]').dataset.state === 'completed'"))
         navigate(self.url + 'downloadFileManager/downloadFileManager.php?path=' + urllib.parse.quote('مقصد آزمایشی'))
-        wait_for(lambda: evaluate("Boolean(document.querySelector('#file-view')?.textContent.includes('fixture.mkv'))"))
+        wait_for(lambda: evaluate("document.readyState === 'complete' && document.querySelector('#current-path')?.dataset.path === 'مقصد آزمایشی' && Boolean(document.querySelector('#file-view .item-select'))"))
         self.assertEqual((self.h.downloads / 'مقصد آزمایشی' / 'fixture.mkv').read_bytes(), b'desktop and mobile fixture')
-        evaluate("document.querySelector('#file-view .item-select').click(); document.querySelector('[data-command=delete]').click(); document.querySelector('#advanced-form').requestSubmit();")
-        wait_for(lambda: evaluate("document.querySelector('#operation-status').textContent.includes('تمام موارد در صف ثبت شدند')"))
+        evaluate("document.querySelector('#file-view .item-select').click(); document.querySelector('[data-command=delete]').click();")
+        wait_for(lambda: evaluate("Boolean(document.querySelector('#operation-dialog[open] #operation-confirm:not(:disabled)'))"))
+        evaluate("document.querySelector('#advanced-form').requestSubmit()")
+        wait_for(lambda: evaluate("document.querySelector('#operation-status')?.textContent.includes('تمام موارد در صف ثبت شدند')"))
         trash_job = wait_for(lambda: evaluate("document.querySelector('#operation-dialog a[href*=\"operations.php?job=\"]')?.href"))
         navigate(trash_job)
         wait_for(lambda: evaluate("document.readyState === 'complete' && Boolean(document.querySelector('[data-queue-id] button[value=step]'))"))
@@ -765,7 +776,7 @@ class BrowserTest(unittest.TestCase):
             wait_for(lambda: evaluate(f"performance.timeOrigin !== {previous} && document.readyState === 'complete' && Boolean(document.querySelector('[data-queue-id]'))"))
         wait_for(lambda: evaluate("document.querySelector('[data-queue-id]')?.dataset.state === 'completed'"))
         navigate(self.url + 'downloadFileManager/operations.php?tab=trash')
-        wait_for(lambda: evaluate("document.body.innerText.includes('fixture.mkv')"))
+        wait_for(lambda: evaluate("document.readyState === 'complete' && document.body?.innerText.includes('fixture.mkv')"))
         self.assertFalse((self.h.downloads / 'مقصد آزمایشی' / 'fixture.mkv').exists())
         for width, height in ((1440, 900), (390, 844)):
             command('Emulation.setDeviceMetricsOverride', {'width':width,'height':height,'deviceScaleFactor':1,'mobile':width < 700})

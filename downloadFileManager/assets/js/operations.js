@@ -4,7 +4,10 @@ const pollStatus = document.getElementById('queue-poll-status');
 let queue = document.getElementById('queue-jobs');
 let previous = new Map();
 let pollTimer;
-let polling = false;
+let pollRequest;
+let pollErrors = 0;
+let pollHalted = false;
+let queueMutation = false;
 
 function bytesPerSecond(bytes) {
     const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -50,26 +53,32 @@ function updateRates(section) {
 
 function pollLater() {
     window.clearTimeout(pollTimer);
-    if (!document.hidden) pollTimer = window.setTimeout(pollQueue, 7000);
+    if (!queue || document.hidden || pollHalted || queueMutation) return;
+    const active = queue.querySelector('[data-state=queued],[data-state=running],[data-state=retry_wait],[data-state=scanning],[data-state=verifying],[data-state=finalizing]');
+    const delay = Math.min(60000,(active ? 7000 : 24000) * 2 ** Math.min(pollErrors,3));
+    pollTimer = window.setTimeout(pollQueue,delay);
 }
 
 async function pollQueue() {
-    if (document.hidden || polling) {
+    if (document.hidden || pollRequest || queueMutation) {
         pollLater();
         return;
     }
-    polling = true;
     const url = new URL(location.href);
     url.searchParams.set('view', 'live');
     const request = new AbortController();
-    const timeout = window.setTimeout(() => request.abort(), 6000);
+    pollRequest = request;
+    const timeout = window.setTimeout(() => request.abort('timeout'),6000);
     try {
         const response = await fetch(url, {cache: 'no-store', signal: request.signal});
-        if (response.redirected) throw new Error(FilmBaz.t("نشست به پایان رسیده است. برای ورود دوباره، صفحه را بازخوانی کنید."));
-        if (!response.ok) throw new Error(FilmBaz.t("وضعیت صف به‌روز نشد."));
+        if (response.redirected || response.status === 401 || response.status === 403) {
+            pollHalted = true;
+            throw new Error(FilmBaz.t("نشست به پایان رسیده است. برای ورود دوباره، صفحه را بازخوانی کنید."));
+        }
+        if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) throw new Error(FilmBaz.t("وضعیت صف به‌روز نشد."));
         const snapshot = new DOMParser().parseFromString(await response.text(), 'text/html').getElementById('queue-jobs');
         if (!snapshot) throw new Error(FilmBaz.t("وضعیت صف به‌روز نشد."));
-        if (!document.hidden) {
+        if (!document.hidden && !queueMutation && !request.signal.aborted) {
             const open = new Map([...queue.querySelectorAll('[data-queue-id]')].map(card =>
                 [card.dataset.queueId, new Map([...card.querySelectorAll('details')].map(detail => [detail.dataset.queueDetails, detail.open]))]));
             for (const card of snapshot.querySelectorAll('[data-queue-id]')) {
@@ -88,14 +97,18 @@ async function pollQueue() {
             queue = snapshot;
             (replacement || (active ? card?.querySelector('h2 a,summary') : null))?.focus({preventScroll: true});
             pollStatus.hidden = true;
+            pollErrors = 0;
         }
     } catch (error) {
-        pollStatus.textContent = error.name === 'AbortError' ? FilmBaz.t("زمان بازخوانی وضعیت صف به پایان رسید.")
-            : error.message || FilmBaz.t("وضعیت صف به‌روز نشد.");
-        pollStatus.hidden = false;
+        if (!request.signal.aborted || request.signal.reason === 'timeout') {
+            pollErrors++;
+            pollStatus.textContent = request.signal.aborted ? FilmBaz.t("زمان بازخوانی وضعیت صف به پایان رسید.")
+                : error.message || FilmBaz.t("وضعیت صف به‌روز نشد.");
+            pollStatus.hidden = false;
+        }
     } finally {
         window.clearTimeout(timeout);
-        polling = false;
+        pollRequest = null;
         pollLater();
     }
 }
@@ -103,74 +116,99 @@ async function pollQueue() {
 if (queue) {
     updateRates(queue);
     pollLater();
-    document.addEventListener('visibilitychange', pollLater);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) pollRequest?.abort();
+        pollLater();
+    });
 }
 
 const selectAll = document.getElementById('trash-select-all');
 if (selectAll) {
     const choices = [...document.querySelectorAll('#trash-selection [name="trash_ids[]"]:enabled')];
     selectAll.hidden = choices.length === 0;
-    selectAll.addEventListener('change', () => choices.forEach(choice => { choice.checked = selectAll.checked; }));
+    const refreshSelection = () => {
+        const count = choices.filter(item => item.checked).length;
+        selectAll.checked = count > 0 && count === choices.length;
+        selectAll.indeterminate = count > 0 && count < choices.length;
+        for (const button of document.querySelectorAll('#trash-selection [value=restore],#trash-selection [value=review_purge]')) {
+            button.disabled = count === 0;
+        }
+        document.getElementById('trash-selection-status').textContent = FilmBaz.t("transfer.selectedCount",{count:FilmBaz.number(count)});
+    };
+    selectAll.addEventListener('change', () => {
+        choices.forEach(choice => { choice.checked = selectAll.checked; });
+        refreshSelection();
+    });
     for (const choice of choices) {
-        choice.addEventListener('change', () => {
-            const count = choices.filter(item => item.checked).length;
-            selectAll.checked = count === choices.length;
-            selectAll.indeterminate = count > 0 && count < choices.length;
-        });
+        choice.addEventListener('change',refreshSelection);
     }
+    window.addEventListener('pageshow',refreshSelection);
+    refreshSelection();
 }
 
 const picker = document.getElementById('restore-pick-folder');
 if (picker) {
     const destination = document.getElementById('restore-target');
     const alternate = document.querySelector('#trash-selection [name=alternate_target]');
-    const folderList = document.getElementById('restore-folder-list');
-    let folderRequest;
     picker.hidden = false;
-
-    function folderButton(text, handler, parent = folderList) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = text;
-        button.addEventListener('click', handler);
-        parent.append(button);
-    }
-
-    async function showFolders(path, page = 1) {
-        folderRequest?.abort();
-        folderRequest = new AbortController();
-        const {signal} = folderRequest;
-        const url = new URL('downloadFileManager.php', location.href);
-        url.search = new URLSearchParams({view: 'picker', path, page});
-        folderList.hidden = false;
-        folderList.textContent = FilmBaz.t("در حال خواندن پوشه‌ها…");
-        try {
-            const response = await fetch(url, {signal, cache: 'no-store'});
-            if (response.redirected) throw new Error(FilmBaz.t("نشست به پایان رسیده است. دوباره وارد شوید."));
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.message || FilmBaz.t("پوشه‌ها در دسترس نیستند."));
-            if (signal.aborted) return;
-            const choices = document.createElement('ul');
-            folderList.replaceChildren();
-            if (data.path) folderButton(FilmBaz.t("پوشهٔ والد"), () => showFolders(data.path.split('/').slice(0, -1).join('/')));
-            folderButton(FilmBaz.t("انتخاب /") + data.path, () => {
-                destination.value = data.path;
-                alternate.checked = true;
-                folderList.hidden = true;
-                destination.focus();
-            });
-            for (const folder of data.folders) {
-                const row = document.createElement('li');
-                folderButton(folder.name, () => showFolders(folder.path), row);
-                choices.append(row);
-            }
-            folderList.append(choices);
-            if (data.page > 1) folderButton(FilmBaz.t("قبلی"), () => showFolders(data.path, data.page - 1));
-            if (data.page < data.pages) folderButton(FilmBaz.t("بعدی"), () => showFolders(data.path, data.page + 1));
-        } catch (error) {
-            if (!signal.aborted) folderList.textContent = error.message || FilmBaz.t("خواندن پوشه‌ها ممکن نشد.");
-        }
-    }
-
-    picker.addEventListener('click', () => showFolders(destination.value));
+    picker.addEventListener('click',() => TransferConsole.folders(destination));
+    destination.addEventListener('change',() => { alternate.checked = true; });
 }
+
+const review = document.getElementById('trash-purge-review');
+if (review && typeof HTMLDialogElement === 'function') {
+    const confirmation = document.createElement('dialog');
+    confirmation.className = 'transfer-dialog';
+    confirmation.id = 'trash-purge-dialog';
+    confirmation.setAttribute('aria-labelledby','trash-confirm-title');
+    review.replaceWith(confirmation);
+    confirmation.append(review);
+    const dismiss = review.querySelector('[data-trash-cancel]');
+    dismiss.setAttribute('autofocus','');
+    confirmation.addEventListener('cancel',event => {
+        event.preventDefault();
+        location.assign(dismiss.href);
+    });
+    confirmation.showModal();
+}
+
+document.addEventListener('submit',async event => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || form.method !== 'post') return;
+    if (form.dataset.sending) {
+        event.preventDefault();
+        return;
+    }
+    if (form.hasAttribute('data-queue-confirm') && !form.dataset.approved) {
+        event.preventDefault();
+        if (queueMutation) return;
+        queueMutation = true;
+        pollRequest?.abort();
+        const approved = await TransferConsole.confirm({title:FilmBaz.t("لغو"),action:FilmBaz.t("لغو"),
+            subject:form.dataset.queueConfirm,message:FilmBaz.t("transfer.cancelOperation")});
+        if (approved && form.isConnected) {
+            form.dataset.approved = 'true';
+            form.requestSubmit(event.submitter);
+        } else {
+            queueMutation = false;
+            pollLater();
+        }
+        return;
+    }
+    form.dataset.sending = 'true';
+    form.setAttribute('aria-busy','true');
+    event.submitter?.setAttribute('aria-disabled','true');
+    queueMutation = true;
+    pollRequest?.abort();
+});
+window.addEventListener('pageshow',event => {
+    if (!event.persisted) return;
+    for (const form of document.querySelectorAll('form[data-sending]')) {
+        delete form.dataset.sending;
+        delete form.dataset.approved;
+        form.removeAttribute('aria-busy');
+        form.querySelector('[aria-disabled=true]')?.removeAttribute('aria-disabled');
+    }
+    queueMutation = false;
+    pollLater();
+});

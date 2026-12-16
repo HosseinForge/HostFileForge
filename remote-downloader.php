@@ -25,5 +25,11 @@ try {
 }
 $pageTitle = t('دانلود فایل روی هاست');
 touch_session();
-header('Content-Security-Policy: ' . SiteBranding::imagePolicy());
+$downloadFolder = '';
+try {
+    $downloadFolder = safe_relative_dir(request_string($_GET, 'path'));
+} catch (JobError $failure) {
+    $downloadFolder = '';
+}
+header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; " . SiteBranding::imagePolicy());
 include __DIR__ . '/templates/download-page.php';

@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/bootstrap.php';
 require_once __DIR__ . '/lib/Batch.php';
 require_once __DIR__ . '/lib/Operations.php';
+require_once dirname(__DIR__) . '/lib/TransferConsole.php';
 
 const QUEUE_TYPES = [
     'copy'=>'کپی', 'move'=>'انتقال', 'trash'=>'انتقال به سطل زباله',
@@ -21,6 +22,7 @@ const QUEUE_STATES = [
 ];
 const QUEUE_PHASES = [
     'prepare'=>'آماده‌سازی', 'inventory'=>'فهرست‌برداری', 'scan_move'=>'فهرست‌برداری', 'transfer'=>'انتقال و راستی‌آزمایی داده',
+    'validate_move'=>'transfer.validating', 'merge'=>'transfer.merging', 'verifying'=>'در حال راستی‌آزمایی',
     'ready'=>'آمادهٔ انتشار', 'publishing'=>'در حال انتشار', 'published'=>'منتشرشده',
     'removing_source'=>'در حال برداشتن مبدأ', 'history'=>'ثبت تاریخچه',
     'cleanup'=>'پاک‌سازی موقت', 'purging'=>'حذف دائمی', 'done'=>'پایان',
@@ -31,7 +33,8 @@ const QUEUE_FILTERS = [
     'queued'=>['در صف', ['pending','queued','retry_wait']],
     'paused'=>['مکث‌شده', ['paused']],
     'completed'=>['تکمیل‌شده', ['completed']],
-    'failed'=>['ناموفق', ['failed','partially_completed']],
+    'partial'=>['تکمیل جزئی', ['partially_completed']],
+    'failed'=>['transfer.failedOrPartial', ['failed','partially_completed']],
     'recovery'=>['نیازمند بازیابی', ['interrupted','recovery_required']],
     'cancelled'=>['لغوشده', ['cancelled']],
 ];
@@ -86,7 +89,10 @@ try {
         $id = request_string($_POST, 'job_id');
         if (in_array($command, ['pause','resume','retry','cancel','recover'], true)) {
             $job = FileOperationQueue::control(fmQueueId($id), $command === 'recover' ? 'retry' : $command);
-            fmQueueRedirect('jobs', ['message'=>t('درخواست ثبت شد. وضعیت کنونی: ') . fmQueueState($job['state'])], $id);
+            $statusMessage = !empty($job['cancel_requested']) && $job['state'] !== 'cancelled' ? t('transfer.cancelPending')
+                : (!empty($job['pause_requested']) ? t('transfer.pausePending')
+                    : t('درخواست ثبت شد. وضعیت کنونی: ') . fmQueueState($job['state']));
+            fmQueueRedirect('jobs', ['message'=>$statusMessage], $id);
         }
         if ($command === 'step') {
             $job = FileOperationQueue::step($id === '' ? null : fmQueueId($id), microtime(true) + 2.0);
@@ -107,7 +113,7 @@ try {
         if (!in_array($command, ['restore','review_purge','review_all','review_expired','purge'], true)) {
             throw new JobError('queue_command', t('دستور عملیات معتبر نیست.'), 400);
         }
-        $overview = FileOperationQueue::overview();
+        $overview = FileOperationQueue::overview($tab === 'trash', $tab === 'jobs');
         if (in_array($command, ['review_all','review_expired'], true)) {
             $candidates = array_values(array_filter($overview['trash'], static fn(array $item): bool =>
                 fmQueueTrashReady($item) && ($command === 'review_all' || !empty($item['eligible']))));
@@ -157,7 +163,7 @@ try {
                 'errors'=>$errors, 'error'=>$accepted === 0]);
         }
     } else {
-        $overview = FileOperationQueue::overview();
+        $overview = FileOperationQueue::overview($tab === 'trash', $tab === 'jobs');
         if ($jobId !== '') {
             fmQueueId($jobId);
             if (!in_array($jobId, array_column($overview['jobs'], 'id'), true)) {
@@ -209,13 +215,21 @@ if ($tab === 'jobs' && $method === 'GET' && request_string($_GET, 'view') === 'l
     <title><?= SiteBranding::title($tab === 'trash' ? t('سطل زباله') : t('مرکز عملیات فایل')) ?></title>
     <link rel="stylesheet" href="assets/css/style.css">
     <?php ApplicationShell::head(); ?>
+    <?php TransferConsole::head(); ?>
 </head>
 <body class="localized-page hff-page">
 <?php ApplicationShell::start($tab === 'trash' ? 'trash' : 'operations'); ?>
-<main class="container queue-page">
-    <header class="top-bar">
+<main class="container queue-page transfer-console transfer-queue">
+    <header class="transfer-heading">
         <h1><?= $tab === 'trash' ? t('سطل زباله') : t('مرکز عملیات فایل') ?></h1>
+        <div class="transfer-controls">
+            <a class="transfer-button" href="downloadFileManager.php"><?= ApplicationShell::icon('folder') ?><?= th('مدیریت فایل') ?></a>
+        </div>
     </header>
+    <nav class="transfer-switcher" aria-label="<?= th('transfer.related') ?>">
+        <a class="transfer-button" href="operations.php"<?= $tab === 'jobs' ? ' aria-current="location"' : '' ?>><?= ApplicationShell::icon('queue') ?><?= th('مرکز عملیات فایل') ?></a>
+        <a class="transfer-button" href="operations.php?tab=trash"<?= $tab === 'trash' ? ' aria-current="location"' : '' ?>><?= ApplicationShell::icon('trash') ?><?= th('سطل زباله') ?></a>
+    </nav>
     <?php if (is_array($flash)): ?>
         <div class="alert <?= !empty($flash['error']) ? 'error' : 'success' ?>" role="status"><?= e($flash['message']) ?>
             <?php if (!empty($flash['errors'])): ?><ul>
@@ -224,13 +238,16 @@ if ($tab === 'jobs' && $method === 'GET' && request_string($_GET, 'view') === 'l
         </div>
     <?php endif; ?>
     <?php if ($available && $tab === 'jobs'): ?>
-        <p><?= th('صف روی سرور ذخیره می‌شود. برای ادامهٔ خودکار پس از بستن مرورگر، اجرای زمان‌بندی‌شدهٔ Worker لازم است.') ?></p>
-        <div class="toolbar queue-tools">
+        <section class="transfer-panel" aria-label="<?= th('صف و تاریخچهٔ عملیات') ?>">
+            <div class="transfer-panel-body">
+                <p class="transfer-quiet"><?= th('صف روی سرور ذخیره می‌شود. برای ادامهٔ خودکار پس از بستن مرورگر، اجرای زمان‌بندی‌شدهٔ Worker لازم است.') ?></p>
+                <?php TransferConsole::worker(); ?>
+                <div class="transfer-controls queue-tools">
             <?php if ($jobId !== ''): ?>
                 <a href="operations.php"><?= th('بازگشت به همهٔ عملیات') ?></a>
             <?php else: ?>
-                <form method="get" action="operations.php" class="toolbar">
-                    <label><?= th('وضعیت') ?> <select name="state">
+                <form method="get" action="operations.php" class="transfer-controls">
+                    <label class="transfer-field"><span><?= th('وضعیت') ?></span><select name="state">
                         <?php foreach (QUEUE_FILTERS as $value=>$filter): ?>
                             <option value="<?= e($value) ?>"<?= $value === $state ? ' selected' : '' ?>><?= th($filter[0]) ?></option>
                         <?php endforeach; ?>
@@ -239,9 +256,11 @@ if ($tab === 'jobs' && $method === 'GET' && request_string($_GET, 'view') === 'l
                 </form>
             <?php endif; ?>
             <?php fmQueueControl('step', t('اجرای یک نوبت از صف'), $csrf); ?>
-            <a href="<?= e(fmQueueUrl($jobId !== '' ? ['job'=>$jobId] : ['state'=>$state,'page'=>$page])) ?>"><?= th('بازخوانی') ?></a>
+            <a class="transfer-button" href="<?= e(fmQueueUrl($jobId !== '' ? ['job'=>$jobId] : ['state'=>$state,'page'=>$page])) ?>"><?= th('بازخوانی') ?></a>
             <?php fmQueueExports($jobId); ?>
-        </div>
+                </div>
+            </div>
+        </section>
         <p id="queue-poll-status" role="status" hidden></p>
         <?php fmQueueJobs($jobs, $page, $csrf, $workerBusy, $state, $jobId); ?>
     <?php elseif ($available): ?>
@@ -251,6 +270,7 @@ if ($tab === 'jobs' && $method === 'GET' && request_string($_GET, 'view') === 'l
             <?php fmQueueTrash($trash, $days, $query, $sort, $page, $csrf); ?>
         <?php endif; ?>
     <?php endif; ?>
+    <?php TransferConsole::dialogs($tab === 'trash'); ?>
 </main>
 <script src="assets/js/operations.js" defer></script>
 <?php ApplicationShell::end(); ?>
@@ -337,10 +357,10 @@ function fmQueueState(string $state): string
     return t(QUEUE_STATES[$state] ?? 'نامشخص');
 }
 
-function fmQueueControl(string $command, string $label, string $csrf, string $id = ''): void
+function fmQueueControl(string $command, string $label, string $csrf, string $id = '', string $subject = ''): void
 {
     ?>
-    <form method="post" action="operations.php" class="queue-control">
+    <form method="post" action="operations.php" class="queue-control"<?= $command === 'cancel' ? ' data-queue-confirm="' . e($subject) . '"' : '' ?>>
         <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
         <?php if ($id !== ''): ?><input type="hidden" name="job_id" value="<?= e($id) ?>"><?php endif; ?>
         <button type="submit" name="command" value="<?= e($command) ?>"<?= $command === 'cancel' ? ' class="danger"' : '' ?>><?= e($label) ?></button>
@@ -393,8 +413,14 @@ function fmQueueJobs(array $jobs, int $page, string $csrf, bool $workerBusy, str
     [$rows, $page, $pages] = fmQueuePage($jobs, $page, 12);
     ?>
     <section id="queue-jobs" aria-label="<?= th('صف و تاریخچهٔ عملیات') ?>">
-        <p><?= th('وضعیت Worker ·') ?> <?= $workerBusy ? t('در حال پردازش') : t('اکنون عملیات فعالی ندارد') ?></p>
-        <?php if ($rows === []): ?><p><?= th('عملیاتی برای نمایش وجود ندارد.') ?></p><?php endif; ?>
+        <header class="transfer-section-heading">
+            <h2><?= th('صف و تاریخچهٔ عملیات') ?></h2>
+            <div class="transfer-execution">
+                <span><?= th('تعداد موارد') ?> <?= I18n::number(count($jobs)) ?></span>
+                <span><?= th('وضعیت Worker ·') ?> <?= $workerBusy ? t('در حال پردازش') : t('اکنون عملیات فعالی ندارد') ?></span>
+            </div>
+        </header>
+        <?php if ($rows === []): ?><p class="transfer-empty"><?= th('عملیاتی برای نمایش وجود ندارد.') ?></p><?php endif; ?>
         <div class="queue-grid">
         <?php foreach ($rows as $job): ?>
             <?php fmQueueJob($job, $csrf, $jobId !== ''); ?>
@@ -418,8 +444,8 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
     $ended = isset($job['finished_at']) ? strtotime($job['finished_at']) : false;
     $elapsed = $started !== false ? max(0, ($ended === false ? time() : $ended) - $started) : null;
     $percent = $total > 0 && $processed !== null && ($rateBytes !== null || $phase === 'transfer')
-        ? min(100, 100 * $processed / $total) : null;
-    $rate = $elapsed > 0 && $rateBytes !== null ? (int)($rateBytes / $elapsed) : null;
+        ? min($state === 'completed' ? 100 : 99, 100 * $processed / $total) : null;
+    $rate = $elapsed > 0 && $rateBytes > 0 ? (int)($rateBytes / $elapsed) : null;
     $lastError = $job['reason'] ?? null;
     if ($lastError === 'fm_directory_noreplace') {
         $lastError = t(FileManagerOperations::DIRECTORY_PUBLICATION_UNAVAILABLE);
@@ -428,16 +454,22 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
     }
     $title = t(QUEUE_TYPES[$job['type']] ?? 'عملیات فایل');
     $canStep = in_array($state, ['queued','running','retry_wait'], true);
+    $pending = $job['pending_command'] ?? (!empty($job['cancel_requested']) ? 'cancel' : null);
     $canCancel = in_array($state, ['queued','running','retry_wait','paused','recovery_required'], true)
-        && in_array($phase, ['prepare','inventory','scan_move','transfer','ready','merge'], true) && empty($job['cancel_requested']);
+        && in_array($phase, ['prepare','inventory','scan_move','transfer','ready','merge'], true) && $pending !== 'cancel';
     ?>
-    <article class="queue-card" data-queue-id="<?= e($id) ?>" data-state="<?= e($state) ?>" data-phase="<?= e($phase) ?>"
+    <article class="queue-card transfer-record" data-queue-id="<?= e($id) ?>" data-state="<?= e($state) ?>" data-phase="<?= e($phase) ?>"
              data-bytes="<?= $processed ?>" data-total="<?= $total ?>" data-rate-bytes="<?= $rateBytes ?>">
         <header class="queue-card-heading">
             <h2><?php if ($detailed): ?><?= e($title) ?><?php else: ?><a href="<?= e(fmQueueUrl(['job'=>$id])) ?>"><?= e($title) ?></a><?php endif; ?></h2>
-            <span class="queue-state" data-state="<?= e($state) ?>"><?= !empty($job['cancel_requested']) && $state !== 'cancelled'
-                ? t('در انتظار تکمیل لغو') : e(fmQueueState($state)) ?></span>
+            <span class="transfer-badge" data-state="<?= e($state) ?>"><?= e(fmQueueState($state)) ?></span>
         </header>
+        <dl class="transfer-phase">
+            <dt><?= th('مرحلهٔ فعلی') ?></dt><dd><?= th(QUEUE_PHASES[$phase] ?? 'نامشخص') ?></dd>
+        </dl>
+        <?php if ($pending === 'cancel' && $state !== 'cancelled'): ?><p class="transfer-quiet"><?= th('transfer.cancelPending') ?></p>
+        <?php elseif ($pending === 'pause'): ?><p class="transfer-quiet"><?= th('transfer.pausePending') ?></p>
+        <?php elseif ($pending === 'unknown'): ?><p class="transfer-quiet"><?= th('transfer.stale') ?></p><?php endif; ?>
         <dl class="queue-metrics queue-paths">
             <?php if (is_string($source)): ?><div><dt><?= th('مبدأ') ?></dt><dd><bdi><?= e($source) ?></bdi></dd></div><?php endif; ?>
             <?php if (is_string($job['destination'] ?? null)): ?><div><dt><?= th('مقصد') ?></dt><dd><bdi><?= e($job['destination']) ?></bdi></dd></div><?php endif; ?>
@@ -447,19 +479,24 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
             <div><dt><?= th('سیاست تعارض') ?></dt><dd><bdi><?= e($job['conflict_policy']) ?></bdi></dd></div>
             <div><dt><?= th('بایت منتقل‌شده با تغییر متادیتا') ?></dt><dd><?= e((string)($job['metadata_bytes'] ?? 0)) ?></dd></div>
             <div><dt><?= th('اعضای بررسی‌شده') ?></dt><dd><?= e((string)($job['processed_entries'] ?? 0)) ?></dd></div>
-            <div><dt><?= th('تعارض نوع عضو') ?></dt><dd><?= e((string)($job['type_conflicts'] ?? 0)) ?></dd></div>
+            <?php foreach (['merged_directories'=>'transfer.mergedFolders','replaced_files'=>'transfer.replacedFiles',
+                'skipped_files'=>'transfer.skippedFiles','renamed_conflicts'=>'transfer.renamedConflicts',
+                'type_conflicts'=>'تعارض نوع عضو','remaining_entries'=>'transfer.remainingEntries'] as $metric=>$label): ?>
+                <?php if (isset($job[$metric])): ?><div><dt><?= th($label) ?></dt><dd><?= I18n::number($job[$metric]) ?></dd></div><?php endif; ?>
+            <?php endforeach; ?>
         </dl>
         <?php endif; ?>
         <?php if (isset($job['inventory_entries'])): ?>
         <dl class="queue-metrics">
-            <div><dt><?= th('اعضای فهرست‌شده') ?></dt><dd><?= e((string)$job['inventory_entries']) ?></dd></div>
-            <div><dt><?= th('اعضای بررسی‌شده') ?></dt><dd><?= e((string)($job['validation_entries'] ?? 0)) ?></dd></div>
+            <div><dt><?= th('اعضای فهرست‌شده') ?></dt><dd data-operation-inventory="<?= (int)$job['inventory_entries'] ?>"><?= I18n::number($job['inventory_entries']) ?></dd></div>
+            <div><dt><?= th('transfer.validatedEntries') ?></dt><dd><?= e(fmQueueValue($job['validation_entries'] ?? null)) ?></dd></div>
             <div><dt><?= th('بایت منتقل‌شده با تغییر متادیتا') ?></dt><dd><?= e((string)($job['metadata_bytes'] ?? 0)) ?></dd></div>
         </dl>
         <?php endif; ?>
         <?php if ($percent !== null): ?>
             <div class="queue-progress"><progress value="<?= $percent ?>" max="100" aria-label="<?= th('پیشرفت انتقال داده') ?>"></progress><bdi><?= I18n::number($percent, 1) ?><?= th('٪') ?></bdi></div>
         <?php endif; ?>
+        <?php if ($rateBytes > 0 || $phase === 'transfer'): ?>
         <dl class="queue-metrics">
             <div><dt><?= th('حجم پردازش‌شده') ?></dt><dd><bdi><?= e(fmQueueValue($rateBytes, true)) ?></bdi></dd></div>
             <div><dt><?= th('حجم کل') ?></dt><dd><bdi><?= e(fmQueueValue($total, true)) ?></bdi></dd></div>
@@ -468,6 +505,7 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
             <div><dt><?= th('زمان سپری‌شده') ?></dt><dd><bdi><?= e(fmQueueDuration($elapsed)) ?></bdi></dd></div>
             <div><dt><?= th('زمان باقی‌ماندهٔ تقریبی') ?></dt><dd data-queue-eta>—</dd></div>
         </dl>
+        <?php endif; ?>
         <?php if ($lastError !== null && $lastError !== ''): ?><p class="queue-error"><?= th('آخرین خطا ·') ?> <bdi><?= e($lastError) ?></bdi></p><?php endif; ?>
         <details data-queue-details="main"<?= $detailed ? ' open' : '' ?>>
             <summary><?= th('جزئیات عملیات') ?></summary>
@@ -484,6 +522,7 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
                 <div><dt><?= th('حجم راستی‌آزمایی‌شده') ?></dt><dd><bdi><?= e(fmQueueValue($job['verified_bytes'] ?? null, true)) ?></bdi></dd></div>
                 <div><dt><?= th('حجم بازپردازش') ?></dt><dd><bdi><?= e(fmQueueValue($job['reprocessed_bytes'] ?? null, true)) ?></bdi></dd></div>
                 <div><dt><?= th('تعداد نقطهٔ ادامه') ?></dt><dd><?= e(fmQueueValue($job['checkpoint_count'] ?? null)) ?></dd></div>
+                <div><dt><?= th('حجم کل') ?></dt><dd><bdi><?= e(fmQueueValue($total, true)) ?></bdi></dd></div>
                 <div><dt><?= th('تعداد تلاش مجدد') ?></dt><dd><?= max(0, ($job['attempts'] ?? 0) - 1) ?></dd></div>
                 <div><dt><?= th('ثبت درخواست') ?></dt><dd><bdi><?= e(fmQueueTime($job['created_at'])) ?></bdi></dd></div>
                 <div><dt><?= th('شروع') ?></dt><dd><bdi><?= e(fmQueueTime($job['started_at'] ?? null)) ?></bdi></dd></div>
@@ -509,17 +548,17 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
                 <p><a href="library.php?<?= e(buildQuery(['undo' => $id])) ?>"><?= th('بررسی بازگردانی انتقال') ?></a></p>
             <?php endif; ?>
         </details>
-        <div class="toolbar">
+        <div class="transfer-controls">
             <?php if ($canStep): ?>
                 <?php fmQueueControl('step', t('اجرای یک نوبت'), $csrf, $id); ?>
-                <?php if (empty($job['cancel_requested'])): ?><?php fmQueueControl('pause', t('مکث'), $csrf, $id); ?><?php endif; ?>
+                <?php if ($pending === null): ?><?php fmQueueControl('pause', t('مکث'), $csrf, $id); ?><?php endif; ?>
                 <?php if ($state === 'retry_wait'): ?><?php fmQueueControl('retry', t('تلاش مجدد'), $csrf, $id); ?><?php endif; ?>
             <?php elseif ($state === 'paused'): ?>
                 <?php fmQueueControl('resume', t('ادامه'), $csrf, $id); ?>
             <?php elseif ($state === 'recovery_required'): ?>
                 <?php fmQueueControl('recover', t('بررسی بازیابی'), $csrf, $id); ?>
             <?php endif; ?>
-            <?php if ($canCancel): ?><?php fmQueueControl('cancel', t('لغو'), $csrf, $id); ?><?php endif; ?>
+            <?php if ($canCancel): ?><?php fmQueueControl('cancel', t('لغو'), $csrf, $id, $source ?? $title); ?><?php endif; ?>
         </div>
     </article>
     <?php
@@ -648,14 +687,14 @@ function fmQueueTrash(array $trash, int $days, string $query, string $sort, int 
     });
     [$rows, $page, $pages] = fmQueuePage($filtered, $page, FileManagerBatch::MAX_ITEMS);
     ?>
-    <dl class="queue-metrics queue-trash-summary">
-        <div><dt><?= th('تعداد موارد') ?></dt><dd><?= count($trash) ?></dd></div>
+    <dl class="transfer-metrics transfer-panel transfer-panel-body queue-trash-summary">
+        <div><dt><?= th('تعداد موارد') ?></dt><dd><?= I18n::number(count($trash)) ?></dd></div>
         <div><dt><?= th('حجم منطقی محاسبه‌شده') ?></dt><dd><bdi><?= e(formatBytes($knownBytes)) ?></bdi></dd></div>
-        <div><dt><?= th('موارد با حجم نامعلوم') ?></dt><dd><?= $unknown ?></dd></div>
-        <div><dt><?= th('موارد منقضی') ?></dt><dd><?= $expired ?></dd></div>
+        <div><dt><?= th('موارد با حجم نامعلوم') ?></dt><dd><?= I18n::number($unknown) ?></dd></div>
+        <div><dt><?= th('موارد منقضی') ?></dt><dd><?= I18n::number($expired) ?></dd></div>
         <div><dt><?= th('سیاست نگه‌داری') ?></dt><dd><?= $days > 0 ? $days . t(' روز') : t('بدون انقضای خودکار') ?></dd></div>
     </dl>
-    <p><?= th('انتقال به سطل زباله فضای دیسک را آزاد نمی‌کند. حجم منطقی اقلام ممکن است با فضای فیزیکی اشغال‌شده فرق داشته باشد.') ?></p>
+    <p class="transfer-quiet"><?= th('انتقال به سطل زباله فضای دیسک را آزاد نمی‌کند. حجم منطقی اقلام ممکن است با فضای فیزیکی اشغال‌شده فرق داشته باشد.') ?></p>
     <details class="queue-retention">
         <summary><?= th('تنظیم سیاست نگه‌داری') ?></summary>
         <form method="post" action="operations.php">
@@ -669,10 +708,10 @@ function fmQueueTrash(array $trash, int $days, string $query, string $sort, int 
             <button type="submit" name="command" value="retention"><?= th('ذخیرهٔ سیاست') ?></button>
         </form>
     </details>
-    <form method="get" action="operations.php" class="filters">
+    <form method="get" action="operations.php" class="transfer-controls transfer-panel transfer-panel-body">
         <input type="hidden" name="tab" value="trash">
-        <label class="search-label"><?= th('جستجوی مسیر یا نام') ?> <input type="search" name="q" value="<?= e($query) ?>" maxlength="100"></label>
-        <label><?= th('مرتب‌سازی') ?> <select name="sort">
+        <label class="transfer-field"><span><?= th('جستجوی مسیر یا نام') ?></span><input type="search" name="q" value="<?= e($query) ?>" maxlength="100"></label>
+        <label class="transfer-field"><span><?= th('مرتب‌سازی') ?></span><select name="sort">
             <?php foreach (['new'=>t('تازه‌ترین'),'old'=>t('قدیمی‌ترین'),'name'=>t('نام'),'size'=>t('بزرگ‌ترین حجم')] as $value=>$label): ?>
                 <option value="<?= e($value) ?>"<?= $sort === $value ? ' selected' : '' ?>><?= e($label) ?></option>
             <?php endforeach; ?>
@@ -695,30 +734,43 @@ function fmQueueTrash(array $trash, int $days, string $query, string $sort, int 
             <div class="queue-trash-table">
                 <table>
                     <thead><tr>
-                        <th scope="col"><label title="<?= th('انتخاب موارد در این صفحه') ?>"><input type="checkbox" id="trash-select-all" aria-label="<?= th('انتخاب موارد در این صفحه') ?>" hidden> <?= th('انتخاب') ?></label></th>
+                        <th scope="col"><label class="transfer-checkbox" title="<?= th('انتخاب موارد در این صفحه') ?>"><input type="checkbox" id="trash-select-all" aria-label="<?= th('انتخاب موارد در این صفحه') ?>" hidden><span class="transfer-visually-hidden"><?= th('انتخاب') ?></span></label></th>
                         <th scope="col"><?= th('نام اصلی') ?></th><th scope="col"><?= th('مسیر اصلی') ?></th><th scope="col"><?= th('حجم') ?></th>
                         <th scope="col"><?= th('زمان حذف') ?></th><th scope="col"><?= th('تاریخ انقضا') ?></th><th scope="col"><?= th('وضعیت') ?></th>
                     </tr></thead>
                     <tbody>
                     <?php foreach ($rows as $item): ?>
-                        <?php $name = basename($item['source']); $deleted = strtotime($item['deleted_at']); ?>
+                        <?php
+                        $name = basename($item['source']);
+                        $deleted = strtotime($item['deleted_at']);
+                        $readiness = fmQueueTrashReady($item) ? 'ready' : (!empty($item['busy']) ? 'queued' : 'unverified');
+                        $availability = match ($readiness) {
+                            'ready' => t('آمادهٔ بازیابی'), 'queued' => t('در صف عملیات یا در حال پردازش'),
+                            default => t('نیازمند بررسی یکپارچگی'),
+                        };
+                        ?>
                         <tr>
-                            <td><input type="checkbox" name="trash_ids[]" value="<?= e($item['id']) ?>" aria-label="<?= e(t('انتخاب ') . $name) ?>"<?= fmQueueTrashReady($item) ? '' : ' disabled' ?>></td>
-                            <td><?= !empty($item['directory']) ? t('پوشه') : t('فایل') ?> · <bdi><?= e($name) ?></bdi></td>
+                            <td><label class="transfer-checkbox"><input type="checkbox" name="trash_ids[]" value="<?= e($item['id']) ?>" aria-label="<?= e(t('انتخاب ') . $name) ?>"<?= $readiness === 'ready' ? '' : ' disabled' ?>></label></td>
+                            <td>
+                                <bdi><?= e($name) ?></bdi> · <?= !empty($item['directory']) ? th('پوشه') : th('فایل') ?>
+                                <small class="transfer-secondary"><bdi dir="ltr"><?= e($item['source']) ?></bdi> · <bdi><?= e(fmQueueValue($item['size'] ?? null, true)) ?></bdi></small>
+                                <small class="transfer-secondary"><bdi dir="ltr"><?= e(fmQueueTime($item['deleted_at'])) ?></bdi><?= fmQueueTrashExpired($item, $days) ? ' · ' . th('منقضی') : '' ?></small>
+                                <span class="transfer-secondary transfer-badge" data-state="<?= e($readiness) ?>"><?= e($availability) ?></span>
+                            </td>
                             <td><bdi><?= e($item['source']) ?></bdi></td>
                             <td><bdi><?= e(fmQueueValue($item['size'] ?? null, true)) ?></bdi></td>
                             <td><bdi><?= e(fmQueueTime($item['deleted_at'])) ?></bdi></td>
                             <td><bdi><?= $days > 0 && $deleted !== false ? e(fmQueueTime(gmdate(DATE_ATOM, $deleted + $days * 86400))) : '—' ?></bdi>
                                 <?php if (fmQueueTrashExpired($item, $days)): ?><small><?= th('منقضی') ?></small><?php endif; ?>
                             </td>
-                            <td><?= fmQueueTrashReady($item) ? t('آمادهٔ بازیابی')
-                                : (!empty($item['busy']) ? t('در صف عملیات یا در حال پردازش') : t('نیازمند بررسی یکپارچگی')) ?></td>
+                            <td><span class="transfer-badge" data-state="<?= e($readiness) ?>"><?= e($availability) ?></span></td>
                         </tr>
                     <?php endforeach; ?>
                     </tbody>
                 </table>
             </div>
-            <div class="toolbar">
+            <p id="trash-selection-status" class="transfer-feedback" role="status"></p>
+            <div class="toolbar transfer-controls">
                 <button type="submit" class="btn" name="command" value="restore"><?= th('بازیابی انتخاب‌ها') ?></button>
                 <button type="submit" class="danger" name="command" value="review_purge"><?= th('حذف دائمی انتخاب‌ها') ?></button>
             </div>
@@ -726,9 +778,9 @@ function fmQueueTrash(array $trash, int $days, string $query, string $sort, int 
                 <summary><?= th('مقصد جایگزین بازیابی') ?></summary>
                 <label class="queue-check"><input type="checkbox" name="alternate_target" value="yes"> <?= th('بازیابی در پوشهٔ جایگزین') ?></label>
                 <label for="restore-target"><?= th('مسیر نسبی پوشهٔ مقصد (خالی برای پوشهٔ اصلی)') ?></label>
-                <input type="text" name="restore_target" id="restore-target" dir="auto" maxlength="1000">
+                <input type="text" name="restore_target" id="restore-target" dir="ltr" maxlength="1000">
                 <button type="button" id="restore-pick-folder" hidden><?= th('مرور پوشه‌ها') ?></button>
-                <div id="restore-folder-list" hidden></div>
+                <p class="transfer-quiet"><?= th('transfer.restoreConflict') ?></p>
             </details>
         </form>
     <?php endif; ?>
@@ -761,7 +813,7 @@ function fmQueueConfirmation(array $confirmation, string $csrf): void
         }
     }
     ?>
-    <section class="queue-card queue-confirm" aria-labelledby="trash-confirm-title">
+    <section class="queue-card queue-confirm" id="trash-purge-review" aria-labelledby="trash-confirm-title">
         <h2 id="trash-confirm-title"><?= th('تأیید حذف دائمی') ?></h2>
         <p><?= count($items) ?> <?= th('مورد · حجم منطقی محاسبه‌شده') ?> <bdi><?= e(formatBytes($bytes)) ?></bdi><?php if ($unknown > 0): ?> · <?= $unknown ?> <?= th('مورد با حجم نامعلوم') ?><?php endif; ?></p>
         <ul><?php foreach ($items as $item): ?><li><bdi><?= e($item['source']) ?></bdi></li><?php endforeach; ?></ul>
@@ -775,7 +827,7 @@ function fmQueueConfirmation(array $confirmation, string $csrf): void
             <input type="hidden" name="signature" value="<?= e($confirmation['signature']) ?>">
             <?php foreach ($items as $item): ?><input type="hidden" name="trash_ids[]" value="<?= e($item['id']) ?>"><?php endforeach; ?>
             <button type="submit" class="btn danger" name="command" value="purge"><?= th('تأیید و ثبت حذف دائمی در صف') ?></button>
-            <a href="operations.php?tab=trash"><?= th('انصراف') ?></a>
+            <a class="transfer-button" data-trash-cancel href="operations.php?tab=trash"><?= th('انصراف') ?></a>
         </form>
     </section>
     <?php
