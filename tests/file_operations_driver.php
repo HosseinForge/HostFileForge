@@ -89,6 +89,7 @@ try {
     $result = match ($action) {
         'enqueue' => FileOperationQueue::enqueue($argv[3], ($argv[4] ?? '') ?: null,
             ($argv[5] ?? '') ?: null, '', '', ($argv[6] ?? '') ?: null, ($argv[7] ?? '') ?: null),
+        'stream-copy' => FileOperationQueue::enqueue('copy', $argv[3], $argv[4], streamDirectoryCopy: true),
         'enqueue-batch' => fixtureBatch($argv[3], $argv[4], $argv[5], $argv[6]),
         'batch-results' => FileOperationQueue::batchResults($argv[3], (int)$argv[4]),
         'merge-preview' => FileOperationQueue::preview($argv[3], $argv[4], $argv[5], $argv[6], 'fixture'),

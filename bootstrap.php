@@ -37,6 +37,7 @@ require_once __DIR__ . '/lib/DirectoryMergePlan.php';
 require_once __DIR__ . '/lib/DirectoryMergeExecution.php';
 require_once __DIR__ . '/lib/FileOperationStore.php';
 require_once __DIR__ . '/lib/FileOperationPayload.php';
+require_once __DIR__ . '/lib/DirectoryCopyOperation.php';
 require_once __DIR__ . '/lib/FileOperationRunner.php';
 require_once __DIR__ . '/lib/FileOperationQueue.php';
 require_once __DIR__ . '/lib/FileOperationBatch.php';

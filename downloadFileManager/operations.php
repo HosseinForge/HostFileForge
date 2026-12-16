@@ -21,7 +21,8 @@ const QUEUE_STATES = [
     'cancelled'=>'لغوشده', 'skipped'=>'fm.batchSkipped', 'processing'=>'در حال اجرا',
 ];
 const QUEUE_PHASES = [
-    'prepare'=>'آماده‌سازی', 'inventory'=>'فهرست‌برداری', 'scan_move'=>'فهرست‌برداری', 'transfer'=>'انتقال و راستی‌آزمایی داده',
+    'prepare'=>'آماده‌سازی', 'inventory'=>'فهرست‌برداری', 'scan_move'=>'فهرست‌برداری', 'scan_copy'=>'فهرست‌برداری',
+    'transfer_copy'=>'انتقال و راستی‌آزمایی داده', 'validate_copy'=>'transfer.validating', 'transfer'=>'انتقال و راستی‌آزمایی داده',
     'validate_move'=>'transfer.validating', 'merge'=>'transfer.merging', 'verifying'=>'در حال راستی‌آزمایی',
     'ready'=>'آمادهٔ انتشار', 'publishing'=>'در حال انتشار', 'published'=>'منتشرشده',
     'removing_source'=>'در حال برداشتن مبدأ', 'history'=>'ثبت تاریخچه',
@@ -456,7 +457,7 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
     $canStep = in_array($state, ['queued','running','retry_wait'], true);
     $pending = $job['pending_command'] ?? (!empty($job['cancel_requested']) ? 'cancel' : null);
     $canCancel = in_array($state, ['queued','running','retry_wait','paused','recovery_required'], true)
-        && in_array($phase, ['prepare','inventory','scan_move','transfer','ready','merge'], true) && $pending !== 'cancel';
+        && in_array($phase, ['prepare','inventory','scan_move','scan_copy','transfer_copy','validate_copy','transfer','ready','merge'], true) && $pending !== 'cancel';
     ?>
     <article class="queue-card transfer-record" data-queue-id="<?= e($id) ?>" data-state="<?= e($state) ?>" data-phase="<?= e($phase) ?>"
              data-bytes="<?= $processed ?>" data-total="<?= $total ?>" data-rate-bytes="<?= $rateBytes ?>">
@@ -583,6 +584,7 @@ function fmQueueBatch(string $id): ?array
         <h3><?= th('fm.batchResults') ?></h3>
         <dl class="queue-metrics queue-paths">
             <div><dt><?= th('fm.batchTotal') ?></dt><dd><?= I18n::number(array_sum($batch['counts'])) ?></dd></div>
+            <div><dt><?= th('نوع عملیات') ?></dt><dd><?= th(QUEUE_TYPES[$batch['kind']]) ?></dd></div>
             <?php if ($batch['kind'] !== 'trash'): ?>
                 <div><dt><?= th('مقصد') ?></dt><dd><bdi><?= e($batch['target'] === '' ? '/' : $batch['target']) ?></bdi></dd></div>
             <?php endif; ?>

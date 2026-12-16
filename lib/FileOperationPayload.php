@@ -274,6 +274,38 @@ final class FileOperationPayload
         return $root;
     }
 
+    public static function readSmallSource(string $path, array $expected): string
+    {
+        $size = $expected['identity'][3];
+        if ($size < 0 || $size > 65536) {
+            throw self::checkpointInvalid();
+        }
+        $input = self::openSource($path, $expected);
+        try {
+            $bytes = stream_get_contents($input, $size + 1);
+            if (!is_string($bytes) || strlen($bytes) !== $size) {
+                throw self::sourceChanged();
+            }
+            self::confirmSource($input, $path, $expected);
+            return $bytes;
+        } finally {
+            fclose($input);
+        }
+    }
+
+    /** A verified single file moved from private scratch into the private directory payload. */
+    public static function assertAttachedStage(array $job, string $path): void
+    {
+        self::validateTransfer($job);
+        if (count($job['snapshot']['entries']) !== 1 || $job['transfer']['index'] !== 1
+            || $job['snapshot']['entries'][0]['identity'][2] !== self::FILE) {
+            throw self::checkpointInvalid();
+        }
+        $entry = self::stageEntry($path, $job['transfer']['owned'][0]);
+        // A same-volume rename can update ctime while preserving the inode and content.
+        self::assertStamp($entry, $job['transfer']['stamps'][0], true);
+    }
+
     /** Remove recorded staged names only, leaving any unknown contents untouched for recovery. */
     public static function cleanup(array &$job, string $stage, float $deadline, callable $commit, ?Closure $fault = null): bool
     {

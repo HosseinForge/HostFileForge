@@ -112,7 +112,7 @@ final class FileOperationStore
             || !in_array($header['state'] ?? null, ['queued', 'running', 'paused', 'retry_wait', 'recovery_required',
                 'completed', 'partially_completed', 'failed', 'cancelled'], true)
             || !in_array($header['phase'] ?? null, ['prepare', 'inventory', 'transfer', 'ready', 'publishing',
-                'published', 'removing_source', 'history', 'cleanup', 'purging', 'merge', 'scan_move', 'done'], true)
+                'published', 'removing_source', 'history', 'cleanup', 'purging', 'merge', 'scan_move', 'scan_copy', 'transfer_copy', 'validate_copy', 'done'], true)
             || (isset($header['conflict_policy']) && (!in_array($header['conflict_policy'], DirectoryMergePlan::POLICIES, true)
                 || !in_array($header['type'], ['copy', 'move'], true)))
             || (isset($header['batch_parent']) && (!is_string($header['batch_parent'])
@@ -178,6 +178,10 @@ final class FileOperationStore
                 || !self::identityList($detail['target_parent'] ?? null, 5)
                 || (isset($detail['move_inventory']) && !is_array($detail['move_inventory']))
                 || (isset($detail['move_validation']) && !is_array($detail['move_validation']))))
+            || (isset($detail['stream_copy']) && ($detail['stream_copy'] !== true || !$detail['copy_payload']
+                || !self::identityList($detail['source_parent'] ?? null, 5)
+                || !self::identityList($detail['target_parent'] ?? null, 5)
+                || (isset($detail['copy_stream']) && !is_array($detail['copy_stream']))))
             || (isset($detail['batch_target']) && !self::identityList($detail['batch_target'], 5))
             || !is_int($detail['target_device'] ?? null) || !is_array($detail['history'] ?? null)
             || (isset($detail['directory_mode']) && !in_array($detail['directory_mode'], ['standard', 'strict'], true))
@@ -290,6 +294,84 @@ final class FileOperationStore
             }
         }
         ProgressManager::syncDirectory($root . '/jobs');
+    }
+
+    public static function copyPage(string $root, string $id, string $kind, int $index, ?array $records = null): ?array
+    {
+        $path = self::copyPagePath($root, $id, $kind, $index, $records !== null);
+        if ($path === null) {
+            return null;
+        }
+        if ($records !== null) {
+            self::write($path, ['version'=>1,'id'=>$id,'index'=>$index,'kind'=>$kind,'rows'=>$records], 1048576);
+            return $records;
+        }
+        $page = self::read($path, 1048576);
+        if (($page['version'] ?? null) !== 1 || ($page['id'] ?? null) !== $id || ($page['index'] ?? null) !== $index
+            || ($page['kind'] ?? null) !== $kind || !is_array($page['rows'] ?? null) || !array_is_list($page['rows'])) {
+            throw self::error();
+        }
+        return $page['rows'];
+    }
+
+    public static function copyPageSize(string $root, string $id, string $kind, int $index): int
+    {
+        $path = self::copyPagePath($root, $id, $kind, $index, false);
+        $stat = $path === null ? null : self::file($path);
+        if ($stat === null) {
+            throw self::error();
+        }
+        return $stat['size'];
+    }
+
+    public static function deleteCopyPage(string $root, string $id, string $kind, int $index): void
+    {
+        $path = self::copyPagePath($root, $id, $kind, $index, false);
+        if ($path === null) {
+            return;
+        }
+        foreach ([$path . '.next', $path] as $entry) {
+            if (self::file($entry) !== null && !@unlink($entry)) {
+                throw self::error();
+            }
+        }
+        if (PHP_OS_FAMILY !== 'Windows' && !ProgressManager::syncDirectory(dirname($path))) {
+            throw self::error();
+        }
+    }
+
+    public static function finishCopyPages(string $root, string $id): void
+    {
+        $directory = $root . '/copy-pages/' . self::id($id);
+        if (!self::exists($directory)) {
+            return;
+        }
+        self::inspectPrivateDirectory(dirname($directory));
+        self::inspectPrivateDirectory($directory);
+        if (!@rmdir($directory) || (PHP_OS_FAMILY !== 'Windows' && !ProgressManager::syncDirectory(dirname($directory)))) {
+            throw self::error();
+        }
+    }
+
+    private static function copyPagePath(string $root, string $id, string $kind, int $index, bool $create): ?string
+    {
+        $directory = $root . '/copy-pages/' . self::id($id);
+        if (!in_array($kind, ['inventory','receipts'], true) || $index < 0 || $index > 200000) {
+            throw self::error();
+        }
+        foreach ([dirname($directory), $directory] as $parent) {
+            if (!self::exists($parent)) {
+                if (!$create) {
+                    return null;
+                }
+                StorageInitializer::prepare($parent, 0700);
+                if (PHP_OS_FAMILY !== 'Windows' && !ProgressManager::syncDirectory(dirname($parent))) {
+                    throw self::error();
+                }
+            }
+            self::inspectPrivateDirectory($parent);
+        }
+        return $directory . '/' . $kind . '-' . $index . '.json';
     }
 
     private static function retainedPath(string $root, string $id, string $suffix): ?string

@@ -10,6 +10,7 @@ final class FileOperationRunner
     private ?string $target;
     private string $stage;
     private ?DirectoryPublication $directoryPublisher = null;
+    private int|float $sliceStarted;
     private const RETRYABLE = ['fo_space', 'fo_quota', 'fo_write', 'fm_sync', 'fm_source_remove', 'fm_publish_io',
         'storage', 'metadata'];
 
@@ -19,6 +20,7 @@ final class FileOperationRunner
 
     public function run(array $header): array
     {
+        $this->sliceStarted = hrtime(true);
         $this->job = $header;
         $this->detail = [];
         try {
@@ -123,6 +125,40 @@ final class FileOperationRunner
                         return;
                     }
                     break;
+                case 'scan_copy':
+                    $this->prepareDirectoryPublisher();
+                    $this->assertStreamRoot();
+                    $started = hrtime(true);
+                    $complete = $this->copyStream()->inventory($this->detail['initial_identity'], $this->detail['initial_ctime'],
+                        $this->job['source'], $this->job['destination']);
+                    $this->timing('inventory_ms', $started);
+                    $scan = $this->detail['copy_stream']['inventory'];
+                    $this->job['inventory_entries'] = $scan['entries'];
+                    if (!$complete) {
+                        return;
+                    }
+                    $this->job['total_entries'] = $scan['entries'];
+                    $this->job['total_files'] = $scan['files'];
+                    $this->job['total_bytes'] = $scan['bytes'];
+                    $this->phase('transfer_copy');
+                    break;
+                case 'transfer_copy':
+                    $this->prepareDirectoryPublisher();
+                    $this->assertStreamRoot();
+                    if (!$this->copyStream()->transfer($this->detail)) {
+                        return;
+                    }
+                    $this->phase('validate_copy');
+                    break;
+                case 'validate_copy':
+                    $started = hrtime(true);
+                    $complete = $this->copyStream()->verifyStage();
+                    $this->timing('validation_ms', $started);
+                    if (!$complete) {
+                        return;
+                    }
+                    $this->phase('ready');
+                    break;
                 case 'merge':
                     if ($merge === null || !$merge->step()) {
                         return;
@@ -164,6 +200,17 @@ final class FileOperationRunner
                     throw FileOperationStore::error();
             }
         }
+    }
+
+    private function copyStream(): DirectoryCopyOperation
+    {
+        if (!($this->detail['stream_copy'] ?? false) || $this->job['type'] !== 'copy' || !$this->job['directory']) {
+            throw FileOperationStore::error();
+        }
+        return new DirectoryCopyOperation($this->root, $this->job['id'], $this->source, $this->stage, $this->deadline,
+            $this->detail, $this->saveDetail(...), function (string $point, ?array $state = null): void {
+                $this->fault?->__invoke($point, $state ?? $this->job);
+            });
     }
 
     private function merge(): DirectoryMergeExecution
@@ -319,11 +366,22 @@ final class FileOperationRunner
         $observed = FileManagerState::stat($target);
         $alreadyPublished = $this->job['phase'] === 'publishing' && $planned !== null
             && FileManagerState::matches($observed, $planned);
-        $streamed = $this->detail['stream_move'] ?? false;
+        $copyStream = $this->detail['stream_copy'] ?? false;
+        $streamed = ($this->detail['stream_move'] ?? false) || $copyStream;
         $directoryPublisher = null;
         if (!$alreadyPublished) {
             $started = hrtime(true);
-            if ($streamed) {
+            if ($copyStream) {
+                $this->assertStreamRoot();
+                $engine = $this->copyStream();
+                $engine->requireStage();
+                $validated = $engine->validateSource($this->detail['initial_identity'], $this->detail['initial_ctime']);
+                $this->job['validation_entries'] = $this->detail['copy_stream']['validation_entries'];
+                $this->timing('validation_ms', $started);
+                if (!$validated) {
+                    return false;
+                }
+            } elseif ($streamed) {
                 if (!$this->scanMove(true)) {
                     return false;
                 }
@@ -332,7 +390,7 @@ final class FileOperationRunner
             }
             $this->prepareDirectoryPublisher();
             $directoryPublisher = $this->directoryPublisher;
-            if ($this->detail['copy_payload']) {
+            if ($this->detail['copy_payload'] && !$copyStream) {
                 FileOperationPayload::assertStage($this->detail, $this->stage);
             }
             $entry = self::named($payload);
@@ -525,6 +583,12 @@ final class FileOperationRunner
 
     private function cleanup(): void
     {
+        if ($this->detail['stream_copy'] ?? false) {
+            $this->confirmPublication();
+            if (!$this->copyStream()->discardPages()) {
+                return;
+            }
+        }
         $this->tree(function (): void {
             $this->confirmPublication();
             if ($this->detail['copy_payload'] && FileOperationStore::exists($this->stage)) {
@@ -556,8 +620,10 @@ final class FileOperationRunner
         if ($this->job['phase'] !== 'cleanup') {
             $this->phase('cleanup');
         }
-        if (!$this->detail['copy_payload'] || FileOperationPayload::cleanup($this->detail, $this->stage,
-            $this->deadline, $this->commitPayload(...), $this->fault)) {
+        $clean = ($this->detail['stream_copy'] ?? false) ? $this->copyStream()->discard()
+            : (!$this->detail['copy_payload'] || FileOperationPayload::cleanup($this->detail, $this->stage,
+                $this->deadline, $this->commitPayload(...), $this->fault));
+        if ($clean) {
             $this->job['state'] = 'cancelled';
             $this->job['finished'] = time();
             $this->phase('done');
@@ -649,7 +715,7 @@ final class FileOperationRunner
     private function sampleItems(): void
     {
         $sample = [];
-        $paths = $this->detail['move_inventory']['sample']
+        $paths = $this->detail['move_inventory']['sample'] ?? $this->detail['copy_stream']['inventory']['sample']
             ?? array_column(array_slice($this->detail['snapshot']['entries'], 0, 8), 'path');
         foreach ($paths as $path) {
             $name = $path !== '' ? $path
@@ -832,6 +898,13 @@ final class FileOperationRunner
 
     private function save(): void
     {
+        if ($this->detail['stream_copy'] ?? false) {
+            $stream = $this->detail['copy_stream'] ?? [];
+            $this->job['copy_manifest_bytes'] = $stream['manifest_bytes'] ?? 0;
+            $this->job['copy_receipt_bytes'] = $stream['receipt_bytes'] ?? 0;
+            $this->job['peak_slice_ms'] = max($this->job['peak_slice_ms'] ?? 0, round((hrtime(true) - $this->sliceStarted) / 1e6, 3));
+            $this->detail['peak_memory_bytes'] = max($this->job['peak_memory_bytes'] ?? 0, memory_get_peak_usage(true));
+        }
         foreach (['committed_bytes', 'processed_bytes', 'verified_bytes', 'reprocessed_bytes', 'checkpoint_count',
             'current_file', 'current_offset', 'processed_files', 'copy_ms', 'verify_ms', 'fsync_ms', 'peak_memory_bytes'] as $key) {
             if (isset($this->detail[$key])) {

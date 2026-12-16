@@ -16,7 +16,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         php: ['8.3', '8.4', '8.5']
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 18
+    timeout-minutes: 28
     defaults:
       run:
         shell: bash
@@ -80,7 +80,7 @@ jobs:
           python tests/file_operations_persistent.py DurableOperations.test_merge_policies_and_copy_independence DurableOperations.test_merge_move_crash_and_stale_preview DurableOperations.test_merge_type_conflicts_and_single_file_keep_both DurableOperations.test_merge_paused_copy_cancels_before_replacement
           python tests/uploads.py --baseline-root .ci-baseline UploadTests.test_shared_reservations_and_destination_race UploadTests.test_upgrade_preserves_prior_operations_and_partial
           python tests/media_library.py --baseline-root .ci-baseline MediaLibraryTest.test_batch_rename_and_undo MediaLibraryTest.test_extract_recovers_after_directory_publication MediaLibraryTest.test_upgrade_preserves_prior_upload_and_jobs
-          python tests/file_manager.py Web.test_package_smoke_completed_history_and_reuse Web.test_paginated_guards_bounded_batch_and_replay
+          python tests/file_manager.py Web.test_package_smoke_completed_history_and_reuse Web.test_paginated_guards_bounded_batch_and_replay Web.test_durable_batch_rejects_full_selection_before_mutation
       - name: Large directories and remaining loopback regressions
         if: runner.os == 'Linux' && matrix.php == '8.3'
         env:
@@ -90,6 +90,16 @@ jobs:
           python tests/file_operations_persistent.py DurableOperations.test_streamed_move_across_inventory_sizes
           python tests/uploads.py UploadTests.test_resume_replay_conflict_wrong_source_and_cancel
           python tests/optimizer_web.py
+      - name: Durable bulk and streamed directory Copy (PHP only)
+        if: runner.os == 'Linux' && matrix.php == '8.3'
+        env:
+          HFF_LARGE_BATCH: '1'
+          HFF_COPY_SIZES: '4097,50000'
+          HFF_TEST_PHP_ONLY: '1'
+          HOSTFILEFORGE_DIRECTORY_MODE: standard
+        run: |
+          php -d memory_limit=128M -d ffi.enable=false -d disable_functions=proc_open,exec,shell_exec,system,passthru,popen -r 'if (PHP_INT_SIZE !== 8 || ini_get("memory_limit") !== "128M" || function_exists("proc_open") || function_exists("exec") || function_exists("shell_exec") || function_exists("system") || function_exists("passthru") || function_exists("popen")) exit(1); try { FFI::cdef("int renameat2(int,const char*,int,const char*,unsigned int);"); exit(1); } catch (Throwable $unavailable) {}'
+          HFF_FILE_OPERATION_MEMORY=128M python tests/file_operations_persistent.py DurableOperations.test_durable_bulk_capacity_replay_and_trash DurableOperations.test_durable_bulk_partial_cancel_and_retry DurableOperations.test_streamed_copy_independent_large_directory DurableOperations.test_streamed_copy_cancel_and_source_validation DurableOperations.test_streamed_copy_large_leaf_checkpoints_and_publication_crash
       - name: ZIP runtime
         run: |
           python tests/media_library.py MediaLibraryTest.test_archive_total_integer_boundaries MediaLibraryTest.test_archive_limits_are_configured_and_checked MediaLibraryTest.test_zip_roundtrip_and_limits

@@ -10,12 +10,12 @@ final class FileOperationQueue
         'copy_ms', 'verify_ms', 'journal_ms', 'peak_memory_bytes', 'lock_ms', 'failure_count',
         'inventory_ms', 'validation_ms', 'publication_ms', 'metadata_bytes', 'processed_entries', 'remaining_entries',
         'merged_directories', 'replaced_files', 'skipped_files', 'renamed_conflicts', 'type_conflicts',
-        'inventory_entries', 'validation_entries', 'total_entries'];
+        'inventory_entries', 'validation_entries', 'total_entries', 'copy_manifest_bytes', 'copy_receipt_bytes', 'peak_slice_ms'];
 
     public static function enqueue(string $kind, ?string $source, ?string $destination, string $guard = '',
         string $csrf = '', ?string $trashId = null, ?string $requestId = null, bool $expiredOnly = false,
         ?array $expectedSnapshot = null, string $conflictPolicy = 'abort', string $previewToken = '',
-        ?string $batchParent = null, ?array $expectedTarget = null): array
+        ?string $batchParent = null, ?array $expectedTarget = null, bool $streamDirectoryCopy = false): array
     {
         DirectoryMergePlan::requirePolicy($kind, $conflictPolicy);
         $fromPublic = in_array($kind, ['copy', 'move', 'trash'], true);
@@ -47,17 +47,26 @@ final class FileOperationQueue
         }
         $approval = null;
         $inventoryMs = null;
-        $moveRoot = null;
+        $streamRoot = null;
         if ($source !== null) {
             $entry = managerEntry($source);
             if ($guard !== '' && !hash_equals(managerGuard($source, FileManagerState::identity($entry), $csrf), $guard)) {
                 throw new JobError('fm_stale', 'مبدأ از زمان نمایش تغییر کرده است. صفحه را تازه‌سازی کنید.', 409);
             }
-            if (($entry['mode'] & 0170000) === 0040000 && $kind === 'move' && $conflictPolicy === 'abort') {
-                $moveRoot = [FileManagerState::identity($entry), $entry['ctime']];
-            } elseif (($entry['mode'] & 0170000) === 0040000 || $conflictPolicy !== 'abort') {
+            $sourceDirectory = ($entry['mode'] & 0170000) === 0040000;
+            $mayStreamCopy = $sourceDirectory && $kind === 'copy' && $conflictPolicy === 'abort';
+            if ($sourceDirectory && $conflictPolicy === 'abort' && ($kind === 'move' || ($mayStreamCopy && $streamDirectoryCopy))) {
+                $streamRoot = [FileManagerState::identity($entry), $entry['ctime']];
+            } elseif ($sourceDirectory || $conflictPolicy !== 'abort') {
                 $started = hrtime(true);
-                $approval = FileOperationPayload::snapshot(fullPathFromRelative($source), true);
+                try {
+                    $approval = FileOperationPayload::snapshot(fullPathFromRelative($source), true);
+                } catch (JobError $failure) {
+                    if (!$mayStreamCopy || $failure->reason !== 'fo_inventory_limit') {
+                        throw $failure;
+                    }
+                    $streamRoot = [FileManagerState::identity($entry), $entry['ctime']];
+                }
                 $inventoryMs = round((hrtime(true) - $started) / 1e6, 3);
             }
         }
@@ -96,7 +105,7 @@ final class FileOperationQueue
                 throw new JobError('fm_trash_identity', 'هویت عضو سطل زباله قابل تأیید نیست.', 409);
             }
             $identity = FileManagerState::identity($entry);
-            if ($moveRoot !== null && $moveRoot !== [$identity, $entry['ctime']]) {
+            if ($streamRoot !== null && $streamRoot !== [$identity, $entry['ctime']]) {
                 throw new JobError('fm_stale', 'پوشه در زمان تأیید عملیات تغییر کرد.', 409);
             }
             if ($expectedSnapshot !== null && MediaFiles::snapshot($entry) !== $expectedSnapshot) {
@@ -200,9 +209,12 @@ final class FileOperationQueue
                 $detail['snapshot'] = $approval;
                 $header['inventory_ms'] = $inventoryMs;
             }
-            if ($moveRoot !== null && $source !== null) {
-                $header['phase'] = 'scan_move';
-                $detail['stream_move'] = true;
+            if ($streamRoot !== null && $source !== null) {
+                $header['phase'] = $kind === 'copy' ? 'scan_copy' : 'scan_move';
+                $detail[$kind === 'copy' ? 'stream_copy' : 'stream_move'] = true;
+                if ($inventoryMs !== null) {
+                    $header['inventory_ms'] = $inventoryMs;
+                }
                 $detail['source_parent'] = FileManagerState::identity(managerEntry(getParentRelativePath($source)));
                 $detail['target_parent'] = FileManagerState::identity($targetParent);
             }
@@ -545,7 +557,7 @@ final class FileOperationQueue
                     || ($h['type'] === 'bulk' && $command === 'pause')) {
                     throw new JobError('fm_operation_transition', 'این فرمان در وضعیت فعلی مجاز نیست.', 409);
                 }
-                if ($command === 'cancel' && !in_array($h['phase'], ['prepare', 'inventory', 'scan_move', 'transfer', 'ready', 'merge'], true)) {
+                if ($command === 'cancel' && !in_array($h['phase'], ['prepare', 'inventory', 'scan_move', 'scan_copy', 'transfer_copy', 'validate_copy', 'transfer', 'ready', 'merge'], true)) {
                     throw new JobError('fm_cancel_committed', 'انتشار یا حذف آغاز شده است. وضعیت را با بازیابی همان عملیات بررسی کنید.', 409);
                 }
                 $accepted = FileOperationStore::commandRequest($root, $id, $command);
@@ -589,7 +601,7 @@ final class FileOperationQueue
                 }
                 $h['cancel_requested'] = true;
             } elseif ($command === 'cancel' && !self::terminal($h)) {
-                if (!in_array($h['phase'], ['prepare', 'inventory', 'scan_move', 'transfer', 'ready', 'merge'], true)
+                if (!in_array($h['phase'], ['prepare', 'inventory', 'scan_move', 'scan_copy', 'transfer_copy', 'validate_copy', 'transfer', 'ready', 'merge'], true)
                     && !($h['cancel_requested'] ?? false)) {
                     if ($h['phase'] !== 'publishing') {
                         throw new JobError('fm_cancel_committed', 'انتشار یا حذف آغاز شده است. وضعیت واقعی را از مسیر بازیابی تکمیل کنید.', 409);

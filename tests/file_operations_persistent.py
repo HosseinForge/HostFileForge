@@ -35,7 +35,7 @@ class DurableOperations(unittest.TestCase):
         restricted = (['-d', 'ffi.enable=false', '-d',
                        'disable_functions=proc_open,exec,shell_exec,system,passthru,popen']
                       if os.environ.get('HFF_TEST_PHP_ONLY') else [])
-        return [transfer.PHP, *restricted, '-d', 'memory_limit=64M', '-d', 'max_execution_time=0',
+        return [transfer.PHP, *restricted, '-d', 'memory_limit=' + os.environ.get('HFF_FILE_OPERATION_MEMORY', '64M'), '-d', 'max_execution_time=0',
                 str(DRIVER), str(transfer.ROOT), *map(str, args)]
 
     def call(self, *args, rejected=False, ffi=None):
@@ -206,13 +206,119 @@ class DurableOperations(unittest.TestCase):
         self.call('control', parent['id'], 'retry')
         self.finish(parent['id'])
         self.assertEqual(good.stat().st_ino, expected_inode)
-        self.assertEqual(occupied.read_bytes(), b'\\0')
+        self.assertEqual(occupied.read_bytes(), bytes([0]))
         cancelled = self.call('enqueue-batch', 'trash', 'bulk', '', secrets.token_hex(16))
         self.call('control', cancelled['id'], 'cancel')
         self.finish(cancelled['id'], 'cancelled')
         self.assertEqual(self.call('batch-results', cancelled['id'], 1)['counts']['skipped'], 9)
         self.assertEqual(len(list(source.iterdir())), 9)
         self.evidence('bulk_partial_cancel_retry', preserved_inode=expected_inode, files=9)
+
+    def test_streamed_copy_independent_large_directory(self):
+        sizes = tuple(map(int, os.environ.get('HFF_COPY_SIZES', '1000,4097').split(',')))
+        for size in sizes:
+            with self.subTest(entries=size):
+                source = self.root / f'copy-source-{size}'
+                output = self.root / f'copy-output-{size}'
+                source.mkdir()
+                expected = {}
+                folders = {'': source}
+                for index in range(size - 1):
+                    if index % 129 == 0:
+                        name = f'group-{index:05d}'
+                        parent = folders[name] = source / name
+                        parent.mkdir()
+                        expected[name] = {'kind': 'folder'}
+                    else:
+                        name = f'member-{index:05d}.mkv'
+                        file = parent / name
+                        content = f'payload-{size}-{index:08d}'.encode() * (1 + index % 3) if index % 5 == 0 else b''
+                        file.write_bytes(content)
+                        expected[file.relative_to(source).as_posix()] = {
+                            'kind': 'file', 'bytes': len(content), 'sha256': hashlib.sha256(content).hexdigest(),
+                        }
+                actual_bytes = sum(member.get('bytes', 0) for member in expected.values())
+                self.assertGreater(actual_bytes, 0)
+                started = time.monotonic()
+                accepted = self.call('stream-copy', source.name, output.name)
+                self.assertEqual(accepted['phase'], 'scan_copy')
+                if size == sizes[0]:
+                    self.crash(accepted['id'], 'before_copy_manifest_checkpoint')
+                    self.assertFalse(output.exists())
+                    self.crash(accepted['id'], 'after_copy_attach_leaf')
+                    self.assertFalse(output.exists())
+                job = self.finish(accepted['id'])
+                self.assertEqual(job['total_entries'], size)
+                self.assertEqual(job['committed_bytes'], actual_bytes)
+                self.assertEqual(job['verified_bytes'], actual_bytes)
+
+                def manifest(root):
+                    actual = {}
+                    for member in root.rglob('*'):
+                        path = member.relative_to(root).as_posix()
+                        if member.is_dir():
+                            actual[path] = {'kind': 'folder'}
+                            continue
+                        entry = member.read_bytes()
+                        actual[path] = {'kind': 'file', 'bytes': len(entry), 'sha256': hashlib.sha256(entry).hexdigest()}
+                        if root == output:
+                            self.assertNotEqual(member.stat().st_ino, (source / path).stat().st_ino, path)
+                    return actual
+
+                actual = manifest(output)
+                self.assertEqual(actual, expected)
+                self.assertEqual(manifest(source), expected)
+                if OPTIONS.evidence:
+                    out = Path(OPTIONS.evidence).parent
+                    for label, content in [('expected', expected), ('actual', actual)]:
+                        (out / f'copy-{size}-{label}.json').write_text(json.dumps(content, sort_keys=True), encoding='utf-8')
+                self.evidence('streamed_copy', entries=size, copied_bytes=actual_bytes, duration_seconds=time.monotonic()-started,
+                              sha256=hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).hexdigest(),
+                              **{key: job.get(key) for key in ('inventory_ms', 'validation_ms', 'publication_ms', 'journal_ms',
+                              'copy_manifest_bytes', 'copy_receipt_bytes', 'peak_slice_ms')})
+
+    def test_streamed_copy_cancel_and_source_validation(self):
+        source = self.root / 'streamed-source'
+        source.mkdir()
+        (source / 'nested').mkdir()
+        for index in range(24):
+            (source / 'nested' / f'file-{index}.mkv').write_bytes(f'{index}'.encode())
+        first = self.call('stream-copy', source.name, 'cancelled-target')
+        self.crash(first['id'], 'after_copy_attach_leaf')
+        self.call('control', first['id'], 'cancel')
+        self.finish(first['id'], 'cancelled')
+        self.assertFalse((self.root / 'cancelled-target').exists())
+        self.assertFalse((self.h.state / 'file-manager' / 'durable' / 'staging' / first['id']).exists())
+        second = self.call('stream-copy', source.name, 'changed-target')
+        self.crash(second['id'], 'after_copy_manifest_checkpoint')
+        changed = source / 'nested' / 'file-23.mkv'
+        changed.write_bytes(b'changed source fixture')
+        self.finish(second['id'], 'recovery_required')
+        self.assertFalse((self.root / 'changed-target').exists())
+        self.assertEqual(changed.read_bytes(), b'changed source fixture')
+        self.evidence('streamed_copy_cancel_and_source_validation', source_preserved=True)
+
+    def test_streamed_copy_large_leaf_checkpoints_and_publication_crash(self):
+        source = self.root / 'streamed-bytes'
+        source.mkdir()
+        original = source / 'leaf.mkv'
+        payload = b'local streamed fixture' * 110000
+        original.write_bytes(payload)
+        identifier = self.call('stream-copy', source.name, 'sealed-copy')['id']
+        self.crash(identifier, 'after_checkpoint', control='pause')
+        self.finish(identifier, 'paused')
+        self.assertFalse((self.root / 'sealed-copy').exists())
+        self.call('control', identifier, 'resume')
+        self.crash(identifier, 'after_publish')
+        destination = self.root / 'sealed-copy' / original.name
+        self.assertEqual(hashlib.sha256(destination.read_bytes()).digest(), hashlib.sha256(payload).digest())
+        job = self.finish(identifier)
+        self.assertEqual(job['committed_bytes'], len(payload))
+        self.assertEqual(job['verified_bytes'], len(payload))
+        self.assertNotEqual(destination.stat().st_ino, original.stat().st_ino)
+        self.assertEqual(original.read_bytes(), payload)
+        self.evidence('streamed_leaf_pause_and_publication_restart', bytes=len(payload),
+                      sha256=hashlib.sha256(payload).hexdigest(), independent_inode=True)
 
     def test_interrupted_first_initialization_can_be_completed(self):
         private = self.h.state / 'file-manager'
@@ -647,18 +753,17 @@ class DurableOperations(unittest.TestCase):
                     if entries <= 4096:
                         self.assertEqual(preview['preview_state'], 'ready', preview)
                         self.assertEqual(preview['summary']['add'], entries - 1)
-                        unused = self.queue('copy', source.name, f'copy-{entries}')
-                        self.call('control', unused['id'], 'cancel')
-                        copy_inventory = 'admitted and cancelled before transfer'
                     else:
                         self.assertEqual(preview['preview_state'], 'incomplete', preview)
                         self.assertNotIn('preview_token', preview)
-                        self.assertEqual(self.queue('copy', source.name, f'copy-{entries}', rejected=True),
-                                         'fo_inventory_limit')
-                        copy_inventory = 'fo_inventory_limit'
+                    unused = self.queue('copy', source.name, f'copy-{entries}')
+                    self.assertEqual(unused['phase'], 'prepare' if entries <= 4096 else 'scan_copy')
+                    cancelled = self.call('control', unused['id'], 'cancel')
+                    if cancelled['state'] != 'cancelled':
+                        self.finish(unused['id'], 'cancelled')
                     self.assertFalse((self.root / f'copy-{entries}').exists())
-                    self.evidence('legacy_directory_limits', entries=entries, preview=preview['preview_state'],
-                                  copy_inventory=copy_inventory)
+                    self.evidence('directory_inventory_routing', entries=entries, preview=preview['preview_state'],
+                                  copy_phase=unused['phase'])
 
                 def manifest(path):
                     return {member.name: (stat.st_dev, stat.st_ino, stat.st_size)

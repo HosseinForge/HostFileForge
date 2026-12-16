@@ -23,13 +23,14 @@ final class DirectoryMoveInventory
     }
 
     /** A slice only changes the supplied checkpoint. Callers persist it atomically. */
-    public static function step(array &$scan, string $source, int $device, float $deadline): bool
+    public static function step(array &$scan, string $source, int $device, float $deadline,
+        ?Closure $record = null, int $sliceEntries = self::SLICE_ENTRIES): bool
     {
         self::validate($scan);
         $handles = [];
         $seen = 0;
         try {
-            while ($scan['stack'] !== [] && $seen < self::SLICE_ENTRIES && microtime(true) < $deadline) {
+            while ($scan['stack'] !== [] && $seen < $sliceEntries && microtime(true) < $deadline) {
                 $depth = count($scan['stack']) - 1;
                 $frame = &$scan['stack'][$depth];
                 $path = $frame['path'] === '' ? $source : $source . '/' . $frame['path'];
@@ -80,6 +81,7 @@ final class DirectoryMoveInventory
                 $scan['digest'] = self::append($scan['digest'], [$relative, $stamp]);
                 $scan['entries']++;
                 $seen++;
+                $record?->__invoke(['path'=>$relative] + $stamp);
                 if (count($scan['sample']) < 8 && strlen($relative) <= 400) {
                     $scan['sample'][] = $relative;
                 }
