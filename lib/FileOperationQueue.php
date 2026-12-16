@@ -711,8 +711,8 @@ final class FileOperationQueue
             $public[$name === 'retry_at' ? $name : $name . '_at'] = self::iso($h[$name] ?? null);
         }
         $public['bytes'] = $h['state'] === 'completed' ? $h['total_bytes'] : ($h['committed_bytes'] ?? 0);
-        $public['successful_files'] = $h['media_successful'] ?? ($h['state'] === 'completed' ? $h['total_files'] : null);
-        $public['failed_files'] = $h['media_failed'] ?? null;
+        $public['successful_files'] = $h['batch_completed'] ?? $h['media_successful'] ?? ($h['state'] === 'completed' ? $h['total_files'] : null);
+        $public['failed_files'] = $h['batch_failed'] ?? $h['media_failed'] ?? null;
         $public['publication_exists'] = isset($h['published_identity']);
         return $public;
     }

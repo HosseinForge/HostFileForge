@@ -99,7 +99,17 @@ jobs:
           HOSTFILEFORGE_DIRECTORY_MODE: standard
         run: |
           php -d memory_limit=128M -d ffi.enable=false -d disable_functions=proc_open,exec,shell_exec,system,passthru,popen -r 'if (PHP_INT_SIZE !== 8 || ini_get("memory_limit") !== "128M" || function_exists("proc_open") || function_exists("exec") || function_exists("shell_exec") || function_exists("system") || function_exists("passthru") || function_exists("popen")) exit(1); try { FFI::cdef("int renameat2(int,const char*,int,const char*,unsigned int);"); exit(1); } catch (Throwable $unavailable) {}'
-          HFF_FILE_OPERATION_MEMORY=128M python tests/file_operations_persistent.py DurableOperations.test_durable_bulk_capacity_replay_and_trash DurableOperations.test_durable_bulk_partial_cancel_and_retry DurableOperations.test_streamed_copy_independent_large_directory DurableOperations.test_streamed_copy_cancel_and_source_validation DurableOperations.test_streamed_copy_large_leaf_checkpoints_and_publication_crash
+          evidence="$RUNNER_TEMP/hff-m71-evidence"
+          mkdir -p "$evidence"
+          HFF_FILE_OPERATION_MEMORY=128M python tests/file_operations_persistent.py --evidence "$evidence/linux-acceptance.jsonl" DurableOperations.test_durable_bulk_capacity_replay_and_trash DurableOperations.test_durable_bulk_partial_cancel_and_retry DurableOperations.test_streamed_copy_independent_large_directory DurableOperations.test_streamed_copy_cancel_and_source_validation DurableOperations.test_streamed_copy_large_leaf_checkpoints_and_publication_crash
+      - name: Preserve synthetic acceptance evidence
+        if: runner.os == 'Linux' && matrix.php == '8.3' && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-scalability-evidence
+          path: ${{ runner.temp }}/hff-m71-evidence/
+          if-no-files-found: error
+          retention-days: 7
       - name: ZIP runtime
         run: |
           python tests/media_library.py MediaLibraryTest.test_archive_total_integer_boundaries MediaLibraryTest.test_archive_limits_are_configured_and_checked MediaLibraryTest.test_zip_roundtrip_and_limits

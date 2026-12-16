@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import secrets
 import shutil
+import stat as file_stat
 import subprocess
 import tempfile
 import time
@@ -156,7 +157,8 @@ class DurableOperations(unittest.TestCase):
                         self.call('control', job, 'cancel')
                     time.sleep(2.05)
                     self.crash(identifier, 'batch-outcome-committed')
-                self.finish(identifier)
+                finished = self.finish(identifier)
+                self.assertEqual((finished['processed_files'], finished['successful_files']), (size, size))
                 results = self.call('batch-results', identifier, 1)
                 self.assertEqual(results['counts']['completed'], size)
                 self.assertEqual(results['pages'], (size + 19) // 20)
@@ -178,6 +180,10 @@ class DurableOperations(unittest.TestCase):
                                         for name in expected))
                 elif kind == 'move':
                     self.assertFalse(list(source.iterdir()))
+                if OPTIONS.evidence:
+                    out = Path(OPTIONS.evidence).parent
+                    for label, content in [('expected', expected), ('actual', actual)]:
+                        (out / f'bulk-{kind}-{size}-{label}.json').write_text(json.dumps(content, sort_keys=True), encoding='utf-8')
                 self.evidence('bulk', kind=kind, size=size, sha256=hashlib.sha256(
                     json.dumps(actual, sort_keys=True).encode()).hexdigest(), **results['counts'])
 
@@ -203,6 +209,14 @@ class DurableOperations(unittest.TestCase):
         good = target / '1.mkv'
         expected_inode = good.stat().st_ino
         occupied.unlink()
+        # Emulate an interruption after the retry detail committed and before the parent was requeued.
+        private = self.h.state / 'file-manager' / 'durable' / 'jobs' / (parent['id'] + '.data')
+        record = json.loads(private.read_bytes())
+        self.assertEqual(record['task']['rows'][0]['state'], 'failed')
+        record['task']['rows'][0].update(state='pending', reason=None)
+        record['task'].update(cursor=0, retry_prepared=True)
+        private.write_bytes(json.dumps(record).encode())
+        self.assertTrue(self.call('batch-results', parent['id'], 1)['can_retry'])
         self.call('control', parent['id'], 'retry')
         self.finish(parent['id'])
         self.assertEqual(good.stat().st_ino, expected_inode)
@@ -254,25 +268,32 @@ class DurableOperations(unittest.TestCase):
 
                 def manifest(root):
                     actual = {}
+                    allocated = 0 if hasattr(root.stat(), 'st_blocks') else None
                     for member in root.rglob('*'):
                         path = member.relative_to(root).as_posix()
-                        if member.is_dir():
+                        entry = member.lstat()
+                        if allocated is not None:
+                            allocated += entry.st_blocks * 512
+                        if file_stat.S_ISDIR(entry.st_mode):
                             actual[path] = {'kind': 'folder'}
                             continue
-                        entry = member.read_bytes()
-                        actual[path] = {'kind': 'file', 'bytes': len(entry), 'sha256': hashlib.sha256(entry).hexdigest()}
+                        self.assertTrue(file_stat.S_ISREG(entry.st_mode), path)
+                        payload = member.read_bytes()
+                        actual[path] = {'kind': 'file', 'bytes': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}
                         if root == output:
-                            self.assertNotEqual(member.stat().st_ino, (source / path).stat().st_ino, path)
-                    return actual
+                            self.assertNotEqual(entry.st_ino, (source / path).lstat().st_ino, path)
+                    return actual, allocated
 
-                actual = manifest(output)
+                actual, destination_allocation = manifest(output)
+                observed_source, source_allocation = manifest(source)
                 self.assertEqual(actual, expected)
-                self.assertEqual(manifest(source), expected)
+                self.assertEqual(observed_source, expected)
                 if OPTIONS.evidence:
                     out = Path(OPTIONS.evidence).parent
                     for label, content in [('expected', expected), ('actual', actual)]:
                         (out / f'copy-{size}-{label}.json').write_text(json.dumps(content, sort_keys=True), encoding='utf-8')
                 self.evidence('streamed_copy', entries=size, copied_bytes=actual_bytes, duration_seconds=time.monotonic()-started,
+                              source_allocated_bytes=source_allocation, destination_allocated_bytes=destination_allocation,
                               sha256=hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).hexdigest(),
                               **{key: job.get(key) for key in ('inventory_ms', 'validation_ms', 'publication_ms', 'journal_ms',
                               'copy_manifest_bytes', 'copy_receipt_bytes', 'peak_slice_ms')})

@@ -115,7 +115,7 @@ final class FileOperationBatch
     {
         $batch = self::detail($root, $id);
         $counts = array_fill_keys(self::STATES, 0);
-        $canRetry = false;
+        $canRetry = ($batch['retry_prepared'] ?? false) === true;
         foreach ($batch['rows'] as $row) {
             $counts[$row['state']]++;
             $canRetry = $canRetry || ($row['state'] === 'failed' && !isset($row['child']));
@@ -131,6 +131,7 @@ final class FileOperationBatch
     {
         $id = $job['id'];
         $batch = self::detail($root, $id);
+        unset($batch['retry_prepared']);
         $job['started'] ??= time();
         $job['attempts'] = max(1, $job['attempts']);
         $job['slices'] = ($job['slices'] ?? 0) + 1;
@@ -236,10 +237,14 @@ final class FileOperationBatch
                 }
             }
             FileOperationStore::saveMedia($root, $id, $batch);
+            $counts = array_count_values(array_column($batch['rows'], 'state'));
+            $job['batch_completed'] = $counts['completed'] ?? 0;
+            $job['batch_failed'] = $counts['failed'] ?? 0;
+            $job['batch_skipped'] = $counts['skipped'] ?? 0;
+            $job['processed_files'] = $job['batch_completed'] + $job['batch_failed'] + $job['batch_skipped'];
             if ($batch['cursor'] >= count($batch['rows'])) {
-                $done = count(array_filter($batch['rows'], static fn(array $row): bool => $row['state'] === 'completed'));
-                $job['state'] = $done === count($batch['rows']) ? 'completed'
-                    : ($done > 0 ? 'partially_completed' : (($job['cancel_requested'] ?? false) ? 'cancelled' : 'failed'));
+                $job['state'] = $job['batch_completed'] === count($batch['rows']) ? 'completed'
+                    : ($job['batch_completed'] > 0 ? 'partially_completed' : (($job['cancel_requested'] ?? false) ? 'cancelled' : 'failed'));
                 $job['phase'] = 'done';
                 $job['finished'] = time();
             }
@@ -263,7 +268,8 @@ final class FileOperationBatch
         if ($changed) {
             $retryPaths = [];
             foreach ($batch['rows'] as &$row) {
-                if ($row['state'] === 'failed' && !isset($row['child'])) {
+                if (!isset($row['child']) && ($row['state'] === 'failed'
+                    || (($batch['retry_prepared'] ?? false) && $row['state'] === 'pending'))) {
                     $row['state'] = 'pending';
                     $row['reason'] = null;
                     $retryPaths[] = $row['source'];
@@ -283,6 +289,7 @@ final class FileOperationBatch
             }
             FileOperationQueue::assertAvailableExcept($job['id'], ...$retryPaths);
             $batch['cursor'] = 0;
+            $batch['retry_prepared'] = true;
             FileOperationStore::saveMedia($root, $job['id'], $batch);
             unset($job['cancel_requested'], $job['finished']);
             $job['phase'] = 'prepare';
