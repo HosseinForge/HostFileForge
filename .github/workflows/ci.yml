@@ -94,7 +94,7 @@ jobs:
         if: runner.os == 'Linux' && matrix.php == '8.3'
         env:
           HFF_LARGE_BATCH: '1'
-          HFF_COPY_SIZES: '4097,50000'
+          HFF_COPY_SIZES: '50000,10000,25000'
           HFF_TEST_PHP_ONLY: '1'
           HOSTFILEFORGE_DIRECTORY_MODE: standard
         run: |

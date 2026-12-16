@@ -82,7 +82,7 @@ try {
 header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; " . SiteBranding::imagePolicy());
 ?>
 <!DOCTYPE html>
-<html lang="<?= I18n::locale() ?>" dir="<?= I18n::direction() ?>">
+<html class="fm-document" lang="<?= I18n::locale() ?>" dir="<?= I18n::direction() ?>">
 <head>
     <meta charset="UTF-8">
     <?php ApplicationShell::preferencesHead(); ?>

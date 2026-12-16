@@ -1,3 +1,6 @@
+/* Reserve the viewport gutter while the server-rendered listing is still being parsed. */
+html.fm-document { scrollbar-gutter: stable; }
+
 .hff-page .hff-legacy > .fm-workbench {
     background: transparent;
     border: 0;
