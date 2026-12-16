@@ -176,3 +176,15 @@
     .fm-workbench .breadcrumbs a { min-block-size: 2.75rem; }
     .fm-workbench .file-table .item-link { min-block-size: 2.75rem; }
 }
+
+@media (pointer: coarse), (max-width: 27rem) {
+    .fm-workbench .fm-row-menu:popover-open {
+        inset: auto .5rem .5rem; inline-size: auto;
+        max-block-size: min(27rem, calc(100dvh - 1rem)); overscroll-behavior: contain;
+    }
+}
+@media (min-width: 64rem) {
+    .fm-folders #folder-tree { block-size: clamp(7rem, 19vh, 12rem); overflow: auto; scrollbar-gutter: stable; }
+    .fm-folders #fm-favorites { min-block-size: var(--control); }
+    .fm-folders #fm-favorites p { margin: 0; }
+}

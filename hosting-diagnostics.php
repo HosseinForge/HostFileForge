@@ -132,7 +132,6 @@ $workerFields = [
     <?php I18n::assets(); ?>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= SiteBranding::title(t('تشخیص هاست')) ?></title>
-    <link rel="stylesheet" href="assets/css/style.css">
     <?php ApplicationShell::head(); ?>
     <link rel="stylesheet" href="assets/css/tool-workspace.css">
     <script defer src="assets/js/diagnostic-snapshot.js"></script>
@@ -178,12 +177,14 @@ $workerFields = [
             <?php if ($active): ?><a href="hosting-diagnostics.php"><?= th('host.backPassive') ?></a><?php endif; ?>
         </form>
         <div class="hff-tool-actions" role="group" aria-label="<?= th('host.exportSnapshot') ?>">
-            <?php foreach (['json' => $encode($report), 'txt' => $plain($report)] as $extension => $snapshot): ?>
+            <?php foreach (['json', 'txt'] as $extension): ?>
                 <a class="hff-button" download="hostfileforge-host-diagnostics.<?= $extension ?>"
-                   href="?format=<?= $extension ?>" data-snapshot="<?= $extension ?>"><?= th('خروجی ' . strtoupper($extension)) ?></a>
-                <textarea id="diag-snapshot-<?= $extension ?>" hidden aria-hidden="true"><?= escape_html($snapshot) ?></textarea>
+                   href="<?= $active ? '#diag-probes' : '?format=' . $extension ?>" data-snapshot="<?= $extension ?>"><?= th('خروجی ' . strtoupper($extension)) ?></a>
             <?php endforeach; ?>
         </div>
+        <textarea id="diag-snapshot-json" hidden aria-hidden="true"
+                  data-text-heading="<?= th('گزارش تشخیص هاست HostFileForge ') ?>"><?= htmlspecialchars(json_encode($report,
+            JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR), ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></textarea>
         <?php if ($active): ?>
             <details>
                 <summary><?= th('host.repeat') ?></summary>

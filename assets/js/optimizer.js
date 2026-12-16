@@ -5,11 +5,14 @@ const cancelForm = document.querySelector('#benchmark-cancel');
 const benchmarkState = document.querySelector('#benchmark-state');
 const optimizerMessage = document.querySelector('#optimizer-message');
 
-async function optimizerRequest(url, data) {
+async function optimizerRequest(url, data, signal) {
     const response = await fetch(url, {
-        method: data ? 'POST' : 'GET', body: data,
+        method: data ? 'POST' : 'GET', body: data, signal,
         headers: {'X-FilmBaz-JSON': '1'}, cache: 'no-store',
     });
+    if (response.status === 401 || (response.redirected && new URL(response.url).pathname.endsWith('/login.php'))) {
+        throw new DOMException(FilmBaz.t("نشست به پایان رسیده است. دوباره وارد شوید."), 'NotAllowedError');
+    }
     const result = await response.json();
     if (!response.ok || result.status !== 'ok') {
         throw new Error(result.msg || FilmBaz.t("درخواست کامل نشد."));
@@ -41,6 +44,9 @@ if (benchmarkForm && cancelForm && benchmarkState && optimizerMessage) {
     let active = ['running', 'pending'].includes(cancelForm.dataset.state);
     let currentId = cancelForm.dataset.id || '';
     let timer;
+    let statusRequest;
+    let statusFailures = 0;
+    let changingRun = false;
 
     function updateLimits() {
         const limits = mode.selectedOptions[0].dataset;
@@ -69,40 +75,62 @@ if (benchmarkForm && cancelForm && benchmarkState && optimizerMessage) {
         for (const node of panel.querySelectorAll('[data-live]')) {
             const key = node.dataset.live;
             const value = result[key];
-            node.textContent = typeof value === 'number' ? FilmBaz.number(value)
+            const text = typeof value === 'number' ? FilmBaz.number(value)
                 : value && key === 'phase' ? FilmBaz.t('optimizer.phase_' + value) : FilmBaz.t("common.unknown");
+            if (node.textContent !== text) node.textContent = text;
         }
     }
 
     function updateState(state) {
-        benchmarkState.textContent = states[state] || FilmBaz.t("common.unknown");
+        const text = states[state] || FilmBaz.t("common.unknown");
+        if (benchmarkState.textContent !== text) benchmarkState.textContent = text;
         cancelButton.disabled = !['running', 'pending'].includes(state);
     }
 
     function poll() {
         window.clearTimeout(timer);
-        if (!active || document.hidden) return;
-        timer = window.setTimeout(async () => {
-            try {
-                const result = await optimizerRequest('optimizer.php?action=benchmark_status');
-                if (currentId || result.state === 'running') {
-                    updateState(result.cancelling ? 'cancelling' : result.state);
-                    updateProgress(result);
-                }
-                const sameRunFinished = currentId && result.id === currentId && !['pending', 'running'].includes(result.state);
-                if (sameRunFinished) {
-                    optimizerNavigate('optimizer.php?done=benchmark#optimizer-measurements');
-                    return;
-                }
-                if (['pending', 'running'].includes(result.state)) currentId = result.id || '';
-            } catch {
-                // A shared host can defer concurrent requests during a running benchmark.
-            }
-            poll();
-        }, 1800);
+        if (!active || document.hidden || statusRequest || changingRun) return;
+        timer = window.setTimeout(readStatus, 1800 * 2 ** Math.min(statusFailures, 4));
     }
 
-    document.addEventListener('visibilitychange', poll);
+    async function readStatus() {
+        if (!active || document.hidden || statusRequest || changingRun) return;
+        const request = new AbortController();
+        statusRequest = request;
+        const deadline = window.setTimeout(() => request.abort('timeout'), 10000);
+        try {
+            const result = await optimizerRequest('optimizer.php?action=benchmark_status', undefined, request.signal);
+            if (request.signal.aborted || !active) return;
+            statusFailures = 0;
+            if (currentId || result.state === 'running') {
+                updateState(result.cancelling ? 'cancelling' : result.state);
+                updateProgress(result);
+            }
+            if (currentId && result.id === currentId && !['pending', 'running'].includes(result.state)) {
+                active = false;
+                optimizerNavigate('optimizer.php?done=benchmark#optimizer-measurements');
+            } else if (['pending', 'running'].includes(result.state)) {
+                currentId = result.id || '';
+            }
+        } catch (error) {
+            if (error?.name === 'NotAllowedError') {
+                active = false;
+                cancelButton.disabled = true;
+                optimizerError(error.message);
+            } else if (!request.signal.aborted || request.signal.reason === 'timeout') {
+                statusFailures++;
+            }
+        } finally {
+            window.clearTimeout(deadline);
+            statusRequest = undefined;
+            poll();
+        }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) statusRequest?.abort();
+        poll();
+    });
     benchmarkForm.addEventListener('input', updateBudget);
     mode.addEventListener('change', updateLimits);
     updateLimits();
@@ -116,6 +144,7 @@ if (benchmarkForm && cancelForm && benchmarkState && optimizerMessage) {
         const data = new FormData(benchmarkForm);
         active = true;
         currentId = '';
+        statusFailures = 0;
         startButton.disabled = true;
         optimizerMessage.hidden = true;
         updateState('starting');
@@ -124,9 +153,12 @@ if (benchmarkForm && cancelForm && benchmarkState && optimizerMessage) {
         poll();
         try {
             const result = await optimizerRequest('optimizer.php', data);
+            active = false;
+            statusRequest?.abort();
             optimizerNavigate('optimizer.php?done=' + encodeURIComponent(result.done) + '#optimizer-measurements');
         } catch (error) {
             active = false;
+            statusRequest?.abort();
             window.clearTimeout(timer);
             benchmarkState.textContent = FilmBaz.t("common.unknown");
             updateProgress({});
@@ -137,18 +169,21 @@ if (benchmarkForm && cancelForm && benchmarkState && optimizerMessage) {
 
     cancelForm.addEventListener('submit', async (event) => {
         event.preventDefault();
-        if (!currentId) return;
+        if (!currentId || changingRun) return;
+        changingRun = true;
+        statusRequest?.abort();
         const data = new FormData(cancelForm);
         data.set('benchmark_id', currentId);
         cancelButton.disabled = true;
         try {
             await optimizerRequest('optimizer.php', data);
-            const progress = await optimizerRequest('optimizer.php?action=benchmark_status');
-            updateState(progress.cancelling ? 'cancelling' : progress.state);
-            updateProgress(progress);
+            updateState('cancelling');
         } catch (error) {
             optimizerError(error.message);
             cancelButton.disabled = false;
+        } finally {
+            changingRun = false;
+            poll();
         }
     });
 }

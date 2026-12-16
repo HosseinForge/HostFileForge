@@ -62,12 +62,13 @@ jobs:
         run: |
           wrapper=$(mktemp -d)
           real_php=$(command -v php)
-          printf '#!/usr/bin/env bash\nexec %q -d ffi.enable=false -d disable_functions=proc_open,exec,shell_exec,system,passthru,popen "$@"\n' "$real_php" > "$wrapper/php"
+          printf '#!/usr/bin/env bash\nexec %q -d ffi.enable=false -d memory_limit=128M -d disable_functions=proc_open,exec,shell_exec,system,passthru,popen "$@"\n' "$real_php" > "$wrapper/php"
           chmod 700 "$wrapper/php"
           export PATH="$wrapper:$PATH" TEST_PHP="$wrapper/php" HOSTFILEFORGE_DIRECTORY_MODE=standard HFF_TEST_PHP_ONLY=1
-          php -r 'if (function_exists("proc_open") || function_exists("exec") || function_exists("shell_exec") || function_exists("system") || function_exists("passthru") || function_exists("popen")) exit(1); try { FFI::cdef("int renameat2(int,const char*,int,const char*,unsigned int);"); exit(1); } catch (Throwable $unavailable) {}'
+          php -r 'if (PHP_INT_SIZE !== 8 || ini_get("memory_limit") !== "128M") exit(1); if (function_exists("proc_open") || function_exists("exec") || function_exists("shell_exec") || function_exists("system") || function_exists("passthru") || function_exists("popen")) exit(1); try { FFI::cdef("int renameat2(int,const char*,int,const char*,unsigned int);"); exit(1); } catch (Throwable $unavailable) {}'
           python tests/file_operations_persistent.py DurableOperations.test_persistent_directory_copy_move_trash_restore DurableOperations.test_streamed_move_across_inventory_sizes DurableOperations.test_merge_policies_and_copy_independence DurableOperations.test_merge_move_crash_and_stale_preview DurableOperations.test_merge_type_conflicts_and_single_file_keep_both
           python tests/media_library.py MediaLibraryTest.test_zip_roundtrip_and_limits MediaLibraryTest.test_extract_recovers_after_directory_publication MediaLibraryTest.test_batch_rename_and_undo
+          python tests/file_manager.py Web.test_paginated_guards_bounded_batch_and_replay
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 0a5c2ff17a1a35624d3ca2322e70a12595e1e35e
@@ -79,7 +80,7 @@ jobs:
           python tests/file_operations_persistent.py DurableOperations.test_merge_policies_and_copy_independence DurableOperations.test_merge_move_crash_and_stale_preview DurableOperations.test_merge_type_conflicts_and_single_file_keep_both DurableOperations.test_merge_paused_copy_cancels_before_replacement
           python tests/uploads.py --baseline-root .ci-baseline UploadTests.test_shared_reservations_and_destination_race UploadTests.test_upgrade_preserves_prior_operations_and_partial
           python tests/media_library.py --baseline-root .ci-baseline MediaLibraryTest.test_batch_rename_and_undo MediaLibraryTest.test_extract_recovers_after_directory_publication MediaLibraryTest.test_upgrade_preserves_prior_upload_and_jobs
-          python tests/file_manager.py Web.test_package_smoke_completed_history_and_reuse
+          python tests/file_manager.py Web.test_package_smoke_completed_history_and_reuse Web.test_paginated_guards_bounded_batch_and_replay
       - name: Large directories and remaining loopback regressions
         if: runner.os == 'Linux' && matrix.php == '8.3'
         env:

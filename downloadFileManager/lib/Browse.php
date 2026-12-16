@@ -62,6 +62,12 @@ final class FileManagerBrowse
         $limits = [];
         $rows = [];
         $needle = self::lower($options['q']);
+        $suffix = strtolower($options['ext']);
+        $tree = $options['scope'] === 'tree';
+        $nameMatch = $options['match'];
+        $extensionQuery = $needle !== '' && $nameMatch === 'extension';
+        $extensionNeedle = $extensionQuery ? ltrim($needle, '.') : '';
+        $outOfBudget = false;
         $after = $options['after'] === '' ? null : strtotime($options['after']);
         $before = $options['before'] === '' ? null : strtotime($options['before'] . ' +1 day');
         while ($stack !== []) {
@@ -95,11 +101,20 @@ final class FileManagerBrowse
                     }
                     if ($visited >= 12000 || count($rows) >= 12000 || hrtime(true) - $start >= 5e9) {
                         $limits['budget'] = true;
-                        break 2;
+                        $outOfBudget = true;
+                        break;
                     }
                     $visited++;
                     $relative = $folder === '' ? $name : $folder . '/' . $name;
                     if (strlen($relative) > 1000 || !valid_component($name)) {
+                        continue;
+                    }
+                    // Name-only filters can reject a row before touching its metadata. A tree search
+                    // must still inspect traversable directories even when their own names do not match.
+                    $nameMatches = $needle === '' || $extensionQuery || ($nameMatch === 'exact'
+                        ? self::lower($name) === $needle
+                        : str_contains(self::lower($name), $needle));
+                    if (!$tree && !$nameMatches) {
                         continue;
                     }
                     $candidate = $full . '/' . $name;
@@ -108,21 +123,27 @@ final class FileManagerBrowse
                         $limits['changed'] = true;
                         continue;
                     }
+                    $dir = ($stat['mode'] & 0170000) === 0040000;
+                    $ext = $dir ? '' : strtolower(pathinfo($name, PATHINFO_EXTENSION));
+                    $matches = $nameMatches && (!$extensionQuery || ($ext !== '' && $ext === $extensionNeedle))
+                        && self::matches($options, $suffix, $ext, $dir, $stat, $after, $before);
+                    $traverse = $dir && $tree;
+                    if (!$matches && !$traverse) {
+                        continue;
+                    }
                     try {
                         managerSafeEntry($candidate, $stat, $root['dev']);
                     } catch (JobError $failure) {
                         continue;
                     }
-                    $dir = ($stat['mode'] & 0170000) === 0040000;
-                    if ($dir && $options['scope'] === 'tree') {
+                    if ($traverse) {
                         if ($depth < 8 && count($stack) < 512) {
                             $stack[] = [$relative, $depth + 1];
                         } else {
                             $limits['directories'] = true;
                         }
                     }
-                    $ext = $dir ? '' : strtolower(pathinfo($name, PATHINFO_EXTENSION));
-                    if (!self::matches($options, $needle, $name, $ext, $dir, $stat, $after, $before)) {
+                    if (!$matches) {
                         continue;
                     }
                     $rows[] = ['name'=>$name, 'relative'=>$relative, 'is_dir'=>$dir, 'extension'=>$ext,
@@ -136,13 +157,18 @@ final class FileManagerBrowse
                 || $afterScan['mtime'] !== $entry['mtime']) {
                 $limits['changed'] = true;
             }
+            if ($outOfBudget) {
+                break;
+            }
         }
-        usort($rows, static function (array $a, array $b) use ($options): int {
-            $sort = match ($options['sort']) {
-                'size', 'mtime' => $a[$options['sort']] <=> $b[$options['sort']],
+        $sortColumn = $options['sort'];
+        $direction = $options['order'] === 'desc' ? -1 : 1;
+        usort($rows, static function (array $a, array $b) use ($sortColumn, $direction): int {
+            $sort = match ($sortColumn) {
+                'size', 'mtime' => $a[$sortColumn] <=> $b[$sortColumn],
                 'type' => strcmp($a['extension'], $b['extension']), default => strnatcasecmp($a['name'], $b['name']),
             };
-            return ((int)$b['is_dir'] <=> (int)$a['is_dir']) ?: ($sort * ($options['order'] === 'desc' ? -1 : 1))
+            return ((int)$b['is_dir'] <=> (int)$a['is_dir']) ?: ($sort * $direction)
                 ?: strnatcasecmp($a['relative'], $b['relative']) ?: strcmp($a['relative'], $b['relative']);
         });
         $total = count($rows);
@@ -152,18 +178,12 @@ final class FileManagerBrowse
             'pages'=>$pages, 'total'=>$total, 'visited'=>$visited, 'truncated'=>$limits !== [], 'limits'=>array_keys($limits)];
     }
 
-    private static function matches(array $options, string $needle, string $name, string $ext, bool $dir, array $stat, int|false|null $after, int|false|null $before): bool
+    private static function matches(array $options, string $suffix, string $ext, bool $dir, array $stat, int|false|null $after, int|false|null $before): bool
     {
-        if ($needle !== '' && !match ($options['match']) {
-            'exact' => self::lower($name) === $needle, 'extension' => $ext !== '' && $ext === ltrim($needle, '.'),
-            default => str_contains(self::lower($name), $needle),
-        }) {
-            return false;
-        }
         $type = $options['type'];
         return match ($type) {
             'all' => true, 'file' => !$dir, 'folder' => $dir, default => in_array($ext, self::TYPES[$type], true),
-        } && ($options['ext'] === '' || $ext === strtolower($options['ext']))
+        } && ($suffix === '' || $ext === $suffix)
             && ($options['min'] === null || (!$dir && $stat['size'] >= $options['min']))
             && ($options['max'] === null || (!$dir && $stat['size'] <= $options['max']))
             && ($after === null || $stat['mtime'] >= $after) && ($before === null || $stat['mtime'] < $before);

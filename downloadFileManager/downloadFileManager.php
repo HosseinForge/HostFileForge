@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/bootstrap.php';
 require_once __DIR__ . '/lib/list.php';
 require_once __DIR__ . '/lib/Browse.php';
+require_once __DIR__ . '/lib/Batch.php';
 require_once dirname(__DIR__) . '/lib/ApplicationShell.php';
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
     http_response_code(405);
@@ -178,7 +179,7 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
                 <?php renderFileFilters($currentPath,$options); ?>
                 <p id="clipboard-status" class="fm-feedback" role="status" hidden></p>
                 <p id="fm-file-clipboard" class="fm-feedback" role="status" hidden></p>
-                <div id="fm-selection" hidden>
+                <div id="fm-selection" data-batch-limit="<?= FileManagerBatch::MAX_ITEMS ?>" hidden>
                     <p id="selection-status" role="status"></p>
                     <div class="fm-controls">
                         <button type="button" data-command="copy" data-selection data-batch><?= th('کپی') ?></button>

@@ -2,6 +2,10 @@
 declare(strict_types=1);
 
 return [
+    'fm.selectionTotal' => '{total} انتخاب · {offPage} در صفحه‌های دیگر · {bytes} بایت فایل',
+    'fm.selectionMax' => 'سقف انتخاب {count} مورد است.',
+    'fm.selectionScope' => 'انتخاب به همین پوشه و فیلترهای آن محدود است.',
+    'fm.selectedIdentityChanged' => 'برخی فایل‌های این صفحه تغییر کرده‌اند. در صورت نیاز آن‌ها را دوباره انتخاب کنید.',
     'optimizer.signal.observed_candidate' => 'گلوگاه احتمالی',
     'optimizer.signal.measured_signal' => 'نشانهٔ اندازه‌گیری‌شده',
     'optimizer.signal.unknown' => 'نامشخص',

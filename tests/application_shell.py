@@ -88,17 +88,19 @@ class Shell(unittest.TestCase):
                          site_logo_url=f'assets/site-branding/{name}', site_favicon_url=f'assets/site-branding/{name}')
 
     def configure_environment(self):
-        if not (OPTIONS.transfer_metrics or OPTIONS.tool_metrics):
+        if not (OPTIONS.transfer_metrics or OPTIONS.tool_metrics or OPTIONS.quality_metrics):
             return
         probe = self.h.path / 'transfer-metrics.php'
         pages = ['library.php', 'optimizer.php', 'hosting-diagnostics.php', 'downloadFileManager.php'] if OPTIONS.tool_metrics else [
             'remote-downloader.php', 'uploads.php', 'operations.php']
+        if OPTIONS.quality_metrics:
+            pages = ['login.php', *(route.split('/')[-1].split('?')[0] for route in ROUTES)]
         probe.write_text("""<?php
             $name = basename($_SERVER['SCRIPT_NAME'] ?? '');
             if (in_array($name,REPORT_PAGES,true) && !isset($_GET['view']) && !isset($_GET['format'])) {
                 $page = $name === 'operations.php' && ($_GET['tab'] ?? '') === 'trash' ? 'trash' : $name;
                 register_shutdown_function(static function () use ($page): void {
-                    $facts = ['page'=>$page,'peak_php_bytes'=>memory_get_peak_usage(true),
+                    $facts = ['page'=>$page,'sample'=>$_GET['hff_measure'] ?? null,'method'=>$_SERVER['REQUEST_METHOD'],'peak_php_bytes'=>memory_get_peak_usage(true),
                         'php_response_ms'=>round((microtime(true) - $_SERVER['REQUEST_TIME_FLOAT']) * 1000,2)];
                     file_put_contents(getenv('HFF_TRANSFER_METRICS'),json_encode($facts) . PHP_EOL,FILE_APPEND | LOCK_EX);
                 });
@@ -322,6 +324,11 @@ class Shell(unittest.TestCase):
                     location = folder / branch
                     location.mkdir(parents=True)
                     (location / 'same.srt').write_bytes(payload)
+                paged = self.h.downloads / f'pagination-{width}'
+                paged.mkdir()
+                (paged / 'sink').mkdir()
+                for index in range(32):
+                    (paged / f'entry-{index:02}.srt').write_bytes(f'page fixture {index}'.encode())
         runner = ROOT / 'tests' / 'application_shell_browser.cjs'
         profile = self.h.path / 'chrome-m03'
 
@@ -342,7 +349,7 @@ class Shell(unittest.TestCase):
         result = subprocess.run([shutil.which('node') or 'node', str(runner), self.url, OPTIONS.chrome,
                                  str(profile), OPTIONS.output or '', OPTIONS.axe or '',
                                  'matrix' if OPTIONS.matrix else 'smoke',
-                                 'tools-only' if OPTIONS.tools_only else 'tool-metrics' if OPTIONS.tool_metrics
+                                 'quality-metrics' if OPTIONS.quality_metrics else 'tools-only' if OPTIONS.tools_only else 'tool-metrics' if OPTIONS.tool_metrics
                                  else 'transfers-only' if OPTIONS.transfers_only else 'transfer-metrics' if OPTIONS.transfer_metrics
                                  else 'file-manager-only' if OPTIONS.file_manager_only else 'file-manager' if OPTIONS.file_manager else ''],
                                 input=json.dumps({'password': self.password, 'brand': BRANDS[OPTIONS.brand],
@@ -359,6 +366,9 @@ class Shell(unittest.TestCase):
                 self.assertFalse((folder / 'گزارش-beta.srt').exists())
                 self.assertEqual((folder / 'merge-b' / 'merge-a' / 'same.srt').read_bytes(), b'replacement')
                 self.assertEqual((folder / 'merge-skip' / 'merge-a' / 'same.srt').read_bytes(), b'untouched')
+                sink = self.h.downloads / f'pagination-{width}' / 'sink'
+                self.assertEqual({file.name:file.read_bytes() for file in sink.iterdir()},
+                                 {'entry-00.srt':b'page fixture 0', 'entry-28.srt':b'page fixture 28'})
         if transfer_fixture:
             for width in (320,390):
                 folder = self.h.downloads / f'transfer-{width}'
@@ -387,9 +397,21 @@ class Shell(unittest.TestCase):
             exports = Path(tools_fixture['downloadDirectory'])
             snapshots = sorted(exports.glob('hostfileforge-host-diagnostics*.json'))
             self.assertTrue(snapshots)
-            self.assertTrue(all(json.loads(file.read_text(encoding='utf-8'))['active_probe'] for file in snapshots))
-            self.assertTrue(list(exports.glob('hostfileforge-host-diagnostics*.txt')))
+            json_results = [json.loads(file.read_text(encoding='utf-8')) for file in snapshots]
+            self.assertTrue(all(report['active_probe'] for report in json_results))
+            tools_report = json.loads(result.stdout.decode().strip())['tools']
+            self.assertEqual(sorted(report['generated_at'] for report in json_results),
+                             sorted(run['benchmark']['snapshotAt'] for run in tools_report))
+            text_exports = list(exports.glob('hostfileforge-host-diagnostics*.txt'))
+            self.assertEqual(len(text_exports), len(json_results))
+            self.assertEqual(sorted(file.read_text(encoding='utf-8').splitlines()[0].split()[-1] for file in text_exports),
+                             sorted(report['generated_at'] for report in json_results))
             self.assertTrue(list(exports.glob('hostfileforge-optimizer*.json')))
+        if OPTIONS.quality_metrics and OPTIONS.output:
+            records = [json.loads(line) for line in self.transfer_measurements.read_text().splitlines()]
+            samples = [row for row in records if row['sample'] is not None and row['method'] == 'GET']
+            self.assertEqual(len(samples), 10 * 2 * 2 * 3)
+            (Path(OPTIONS.output) / 'php-page-metrics.json').write_text(json.dumps(samples, indent=2), encoding='utf-8')
         if OPTIONS.tool_metrics and OPTIONS.output:
             records = [json.loads(line) for line in self.transfer_measurements.read_text().splitlines()]
             self.assertEqual({row['page'] for row in records}, {'library.php', 'optimizer.php',
@@ -460,6 +482,7 @@ if __name__ == '__main__':
     parser.add_argument('--transfer-metrics', action='store_true')
     parser.add_argument('--tools-only', action='store_true')
     parser.add_argument('--tool-metrics', action='store_true')
+    parser.add_argument('--quality-metrics', action='store_true')
     parser.add_argument('--benchmark', action='store_true')
     parser.add_argument('--scratch', default=tempfile.gettempdir())
     parser.add_argument('--brand', type=int, choices=range(len(BRANDS)), default=0)

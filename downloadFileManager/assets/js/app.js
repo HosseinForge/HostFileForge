@@ -146,7 +146,11 @@ const operationStatus = document.getElementById('operation-status');
 const confirmButton = document.getElementById('operation-confirm');
 const viewStatus = document.getElementById('view-status');
 const csrf = modalForm.elements.namedItem('csrf').value;
-const selected = new Set();
+const selected = new Map();
+const selectionLimit = 200;
+const batchLimit = Number(document.getElementById('fm-selection').dataset.batchLimit);
+const selectionFilters = ['q','match','scope','type','ext','min','max','after','before'];
+let selectionScope = currentSelectionScope();
 let lastSelected = null;
 let fileClipboard = null;
 let request;
@@ -172,6 +176,35 @@ function button(label, parent, click) {
 
 function rows() { return [...view.querySelectorAll('tr[data-path]')]; }
 function selectedRows() { return rows().filter(row => selected.has(row.dataset.path)); }
+function currentSelectionScope() {
+    return JSON.stringify([current.dataset.path, ...selectionFilters.map(name =>
+        filters.elements.namedItem(name)?.value.trim() || '')]);
+}
+
+function selectRow(row, checked) {
+    const {path} = row.dataset;
+    if (!checked) {
+        selected.delete(path);
+    } else if (selected.size < selectionLimit || selected.has(path)) {
+        selected.set(path, {dataset:{...row.dataset}});
+    }
+}
+
+function reconcileSelection() {
+    const scope = currentSelectionScope();
+    if (selectionScope !== scope) selected.clear();
+    selectionScope = scope;
+    let stale = false;
+    for (const row of rows()) {
+        const previous = selected.get(row.dataset.path);
+        if (previous && previous.dataset.guard !== row.dataset.guard) {
+            selected.delete(row.dataset.path);
+            stale = true;
+        }
+    }
+    return stale;
+}
+
 function publicLink(relative) { return new URL(relative, window.location.origin).href; }
 function itemsFrom(list) {
     return list.map(row => ({ path:row.dataset.path, guard:row.dataset.guard, folder:row.dataset.folder === '1' }));
@@ -179,26 +212,29 @@ function itemsFrom(list) {
 
 function refreshSelection() {
     const list = rows();
+    const visible = selectedRows().length;
     for (const row of list) row.querySelector('.item-select').checked = selected.has(row.dataset.path);
     const all = document.getElementById('page-select');
     if (all) {
-        all.checked = list.length > 0 && list.length === selected.size;
-        all.indeterminate = selected.size > 0 && selected.size !== list.length;
+        all.checked = list.length > 0 && list.length === visible;
+        all.indeterminate = visible > 0 && visible !== list.length;
     }
-    const picked = selectedRows();
+    const picked = [...selected.values()];
     const count = picked.filter(row => row.dataset.folder === '0').length;
     const size = picked.reduce((sum,row) => sum + BigInt(row.dataset.size || '0'), 0n);
     const selectionStatus = document.getElementById('selection-status');
     document.getElementById('fm-selection').hidden = picked.length === 0;
-    selectionStatus.textContent = FilmBaz.t("{p0} انتخاب در این صفحه · {p1} بایت فایل", {p0: FilmBaz.number(picked.length), p1: FilmBaz.number(size)}) +
+    selectionStatus.textContent = FilmBaz.t("fm.selectionTotal", {total:FilmBaz.number(picked.length),
+        offPage:FilmBaz.number(picked.length - visible), bytes:FilmBaz.number(size)}) +
         (picked.length > count ? FilmBaz.t(" · حجم پوشه‌ها نامشخص") : '') +
-        (picked.length > 8 ? ' · ' + FilmBaz.t("برای هر عملیات حداکثر هشت مورد انتخاب کنید.") : '');
-    selectionStatus.title = FilmBaz.t("fm.scope");
+        (picked.length > batchLimit ? ' · ' + FilmBaz.t("برای هر عملیات حداکثر هشت مورد انتخاب کنید.") : '') +
+        (picked.length === selectionLimit ? ' · ' + FilmBaz.t("fm.selectionMax", {count:FilmBaz.number(selectionLimit)}) : '');
+    selectionStatus.title = FilmBaz.t("fm.selectionScope");
     document.querySelectorAll('[data-selection]').forEach(control => {
-        control.disabled = picked.length === 0 || (control.hasAttribute('data-batch') && picked.length > 8)
+        control.disabled = picked.length === 0 || (control.hasAttribute('data-batch') && picked.length > batchLimit)
             || (control.dataset.command === 'links' && count === 0);
     });
-    document.querySelectorAll('[data-single]').forEach(control => { control.disabled = picked.length !== 1; });
+    document.querySelectorAll('[data-single]').forEach(control => { control.disabled = picked.length !== 1 || visible !== 1; });
     document.getElementById('paste-files').disabled = !fileClipboard;
     document.getElementById('clear-clipboard').disabled = !fileClipboard;
     const fileStatus = document.getElementById('fm-file-clipboard');
@@ -214,7 +250,7 @@ function refreshSelection() {
 view.addEventListener('click', event => {
     if (!event.target.matches('.item-select, #page-select')) return;
     const list = rows();
-    const toggle = row => event.target.checked ? selected.add(row.dataset.path) : selected.delete(row.dataset.path);
+    const toggle = row => selectRow(row, event.target.checked);
     if (event.target.id === 'page-select') {
         list.forEach(toggle);
     } else {
@@ -252,6 +288,7 @@ async function navigate(url, historyMode = '') {
     request?.abort();
     request = new AbortController();
     const signal = request.signal;
+    closeRowMenu(true);
     view.setAttribute('aria-busy','true');
     viewStatus.hidden = false;
     viewStatus.textContent = FilmBaz.t("در حال خواندن فایل‌ها…");
@@ -282,10 +319,11 @@ async function navigate(url, historyMode = '') {
         const localeQuery = document.querySelector('.locale-selector [name=query]');
         if (localeQuery) localeQuery.value = url.searchParams.toString();
         if (historyMode) history[historyMode + 'State'](null, '', url);
-        selected.clear();
+        const stale = reconcileSelection();
         lastSelected = null;
         refreshSelection();
-        viewStatus.hidden = true;
+        viewStatus.hidden = !stale;
+        if (stale) viewStatus.textContent = FilmBaz.t("fm.selectedIdentityChanged");
         if (restoreListingFocus) view.querySelector('[aria-current="location"]')?.focus();
     } catch (error) {
         if (!signal.aborted) viewStatus.textContent = error.message || FilmBaz.t("خواندن فهرست ممکن نشد.");
@@ -543,7 +581,7 @@ function resetApproval() {
 
 function openOperation(action, items, fromClipboard = false) {
     if (busy) return;
-    if (items.length > 8) { report(FilmBaz.t("برای هر عملیات حداکثر هشت مورد انتخاب کنید.")); return; }
+    if (items.length > batchLimit) { report(FilmBaz.t("برای هر عملیات حداکثر هشت مورد انتخاب کنید.")); return; }
     if (!dialog.open) {
         const opener = document.activeElement;
         const row = opener.closest('tr[data-path]');
@@ -765,6 +803,12 @@ document.getElementById('advanced-form').addEventListener('submit', async event 
             node('p',totals,operationContent);
             const list = node('ul','',operationContent);
             for (const row of result.results) {
+                if (['success','queued'].includes(row.status) || row.reason === 'fm_stale') {
+                    const snapshot = selected.get(row.source);
+                    if (snapshot && items.some(item => item.path === row.source && item.guard === snapshot.dataset.guard)) {
+                        selected.delete(row.source);
+                    }
+                }
                 const line = node('li',`${row.source} — ${outcomes[row.status]} — ${row.message}`,list);
                 if (row.operation_id && row.status === 'queued') {
                     node('a',FilmBaz.t(" وضعیت عملیات"),line).href = 'operations.php?job=' + encodeURIComponent(row.operation_id);
@@ -798,8 +842,8 @@ document.getElementById('advanced-form').addEventListener('submit', async event 
             if (unaccepted.some(row => row.reason === 'fm_stale')) node('p',FilmBaz.t("fm.clipboardStale"),operationContent);
             if (retryItems.length) node('p',FilmBaz.t("fm.clipboardRetry"),operationContent);
             fileClipboard = retryItems.length ? {...fileClipboard, items: retryItems} : null;
-            refreshSelection();
         }
+        refreshSelection();
         operation = null;
         confirmButton.hidden = true;
         if (result.recovery_required) {
@@ -848,18 +892,19 @@ dialog.addEventListener('close', () => {
 
 function command(action) {
     if (busy || dialog.open || !modal.classList.contains('hidden')) return;
-    const list = selectedRows();
+    const list = [...selected.values()];
+    const single = list.length === 1 ? selectedRows()[0] : null;
     if (action === 'mkdir') openOperation(action,[]);
     if (action === 'refresh') navigate(new URL(location.href));
     if (action === 'clear') selected.clear();
-    if (action === 'all') rows().forEach(row => selected.add(row.dataset.path));
-    if (action === 'invert') rows().forEach(row => selected.has(row.dataset.path) ? selected.delete(row.dataset.path) : selected.add(row.dataset.path));
-    if (action === 'open' && list.length === 1) list[0].querySelector('.folder, a[href^="downloadAction.php"]')?.click();
-    if (action === 'rename' && list.length === 1) list[0].querySelector('.rename-btn').click();
-    if (action === 'inspect' && list.length === 1) showInfo(list[0]);
+    if (action === 'all') rows().forEach(row => selectRow(row, true));
+    if (action === 'invert') rows().forEach(row => selectRow(row, !selected.has(row.dataset.path)));
+    if (action === 'open' && single) single.querySelector('.folder, a[href^="downloadAction.php"]')?.click();
+    if (action === 'rename' && single) single.querySelector('.rename-btn').click();
+    if (action === 'inspect' && single) showInfo(single);
     if (['copy','move','delete'].includes(action) && list.length) openOperation(action,itemsFrom(list));
     if (['cut','stash'].includes(action) && list.length) {
-        if (list.length <= 8) fileClipboard = {action:action === 'cut' ? 'move' : 'copy',items:itemsFrom(list),source:current.dataset.path};
+        if (list.length <= batchLimit) fileClipboard = {action:action === 'cut' ? 'move' : 'copy',items:itemsFrom(list),source:current.dataset.path};
         else report(FilmBaz.t("حافظهٔ عملیات حداکثر هشت مورد دارد."));
     }
     if (action === 'clear-clipboard') fileClipboard = null;
@@ -922,7 +967,7 @@ function closeRowMenu(restore = true) {
 }
 
 function openRowMenu(details, point = null) {
-    if (!details) return;
+    if (!details || view.getAttribute('aria-busy') === 'true') return;
     if (activeRowMenu?.details === details) { closeRowMenu(); return; }
     closeRowMenu(false);
     const trigger = details.querySelector('summary');
@@ -932,15 +977,19 @@ function openRowMenu(details, point = null) {
     if (typeof panel.showPopover === 'function') {
         panel.setAttribute('popover','manual');
         panel.showPopover();
-        const bounds = trigger.getBoundingClientRect();
-        const width = document.documentElement.clientWidth;
-        const height = document.documentElement.clientHeight;
-        const rtl = document.documentElement.dir === 'rtl';
-        const x = point?.clientX ?? (rtl ? bounds.left : bounds.right - panel.offsetWidth);
-        const below = point?.clientY ?? bounds.bottom;
-        const y = below + panel.offsetHeight + 8 > height && !point ? bounds.top - panel.offsetHeight : below;
-        panel.style.left = Math.max(8,Math.min(x,width - panel.offsetWidth - 8)) + 'px';
-        panel.style.top = Math.max(8,Math.min(y,height - panel.offsetHeight - 8)) + 'px';
+        panel.style.removeProperty('left');
+        panel.style.removeProperty('top');
+        if (!matchMedia('(pointer: coarse), (max-width: 27rem)').matches) {
+            const bounds = trigger.getBoundingClientRect();
+            const width = document.documentElement.clientWidth;
+            const height = document.documentElement.clientHeight;
+            const rtl = document.documentElement.dir === 'rtl';
+            const x = point?.clientX ?? (rtl ? bounds.left : bounds.right - panel.offsetWidth);
+            const below = point?.clientY ?? bounds.bottom;
+            const y = below + panel.offsetHeight + 8 > height && !point ? bounds.top - panel.offsetHeight : below;
+            panel.style.left = Math.max(8,Math.min(x,width - panel.offsetWidth - 8)) + 'px';
+            panel.style.top = Math.max(8,Math.min(y,height - panel.offsetHeight - 8)) + 'px';
+        }
     }
     panel.querySelector('button,a')?.focus({preventScroll:true});
 }

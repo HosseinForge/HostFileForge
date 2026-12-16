@@ -2,6 +2,10 @@
 declare(strict_types=1);
 
 return [
+    'fm.selectionTotal',
+    'fm.selectionMax',
+    'fm.selectionScope',
+    'fm.selectedIdentityChanged',
     'tools.selection',
     'tools.browse',
     'tools.remove',

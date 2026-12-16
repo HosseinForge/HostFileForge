@@ -77,7 +77,6 @@ $states = [
     <?php I18n::assets(); ?>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title><?= SiteBranding::title(t('بهینه‌سازی هوشمند هاست')) ?></title>
-    <link rel="stylesheet" href="assets/css/style.css">
     <link rel="stylesheet" href="assets/css/optimizer.css">
     <script defer src="assets/js/optimizer.js"></script>
     <?php ApplicationShell::head(); ?>
@@ -275,7 +274,7 @@ $states = [
             </dl>
             <p><?= th('اطمینان پیشنهاد') ?> <strong dir="ltr"><?= optimizer_html($recommendation['confidence'] ?? null) ?></strong>
                 <?php if (!$eligible): ?> <?= th('· تحلیل به‌روزرسانی لازم دارد.') ?><?php endif; ?></p>
-            <div class="diagnostics-scroll"><table>
+            <div class="hff-tool-table" tabindex="0" role="region" aria-label="<?= th('تحلیل و پیشنهاد تنظیمات') ?>"><table>
                 <thead><tr><th><?= th('پارامتر') ?></th><th><?= th('مؤثر') ?></th><th><?= th('پیشنهاد') ?></th><th><?= th('دلیل و اعتبارسنجی') ?></th><th><?= th('اطمینان') ?></th></tr></thead>
                 <tbody>
                 <?php foreach (($recommendation['parameters'] ?? []) as $name => $details): ?>

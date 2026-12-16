@@ -3,6 +3,7 @@
 import argparse
 import csv
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -324,6 +325,65 @@ class Web(unittest.TestCase):
                 return response.status, json.load(response)
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
+
+    def test_paginated_guards_bounded_batch_and_replay(self):
+        client, _, csrf = self.signed_in()
+        source = self.h.downloads / 'source'
+        source.mkdir()
+        (self.h.downloads / 'target').mkdir()
+        for index in range(100):
+            (source / f'entry-{index:03}.srt').write_bytes(b'old')
+
+        class Rows(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.items = {}
+
+            def handle_starttag(self, tag, attrs):
+                values = dict(attrs)
+                if tag == 'tr' and 'data-path' in values and 'data-guard' in values:
+                    self.items[values['data-path']] = {'path': values['data-path'], 'guard': values['data-guard']}
+
+        def read_listing(page=1, **filters):
+            fields = {'view':'listing', 'path':'source', 'limit':'25', 'page':str(page), **filters}
+            with self.request(client, MANAGER + 'downloadFileManager.php?' + urllib.parse.urlencode(fields)) as response:
+                rows = Rows()
+                rows.feed(json.load(response)['html'])
+                return rows.items
+
+        first = read_listing()
+        later = read_listing(2)
+        self.assertEqual(len(first), 25)
+        self.assertEqual(len(later), 25)
+        self.assertFalse(set(first) & set(later))
+        self.assertEqual(list(read_listing(q='entry-027.srt', match='exact')), ['source/entry-027.srt'])
+        self.assertFalse(read_listing(ext='mkv'))
+        for count in (9,25,50,100):
+            items = [{'path': f'source/entry-{index:03}.srt', 'guard': '0' * 64} for index in range(count)]
+            code, rejected = self.post(client, csrf, 'bulk_copy', items=json.dumps(items), run_mode='background',
+                                       target_path='target', request_id=f'{count:032x}')
+            self.assertEqual((code, rejected['reason']), (422, 'fm_batch'))
+        a = first['source/entry-000.srt']
+        b = later['source/entry-027.srt']
+        code, conflict = self.post(client, csrf, 'bulk_copy', items=json.dumps([a,a]), run_mode='background',
+                                   target_path='target', request_id='a' * 32)
+        self.assertEqual((code, conflict['reason']), (409, 'fm_overlap'))
+        self.assertFalse(list((self.h.downloads / 'target').iterdir()))
+        # Change a selected file from outside the application before submitting its original listing guard.
+        (source / 'entry-000.srt').write_bytes(b'external revision')
+        fields = {'items':json.dumps([a,b]), 'run_mode':'background', 'target_path':'target', 'request_id':'b' * 32}
+        _, reply = self.post(client, csrf, 'bulk_copy', **fields)
+        self.assertEqual(reply['status'], 'partial')
+        self.assertEqual(reply['results'][0]['reason'], 'fm_stale')
+        job_id = reply['results'][1]['operation_id']
+        _, replay = self.post(client, csrf, 'bulk_copy', **fields)
+        self.assertEqual(replay['results'][1]['operation_id'], job_id)
+        subprocess.run([transfer.PHP, str(transfer.ROOT / 'worker.php'), '--file-operations-only',
+                        '--operation=' + job_id, '--steps=8', '--budget=15'], cwd=transfer.ROOT, env=self.h.env,
+                       capture_output=True, timeout=30, check=True)
+        self.assertEqual((self.h.downloads / 'target/entry-027.srt').read_bytes(), b'old')
+        self.assertFalse((self.h.downloads / 'target/entry-000.srt').exists())
+        self.assertEqual((source / 'entry-000.srt').read_bytes(), b'external revision')
 
     def test_package_smoke_completed_history_and_reuse(self):
         client, _, csrf = self.signed_in()

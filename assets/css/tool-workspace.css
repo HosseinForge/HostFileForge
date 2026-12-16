@@ -26,7 +26,9 @@
 .hff-tool-metrics dd { margin: .15rem 0 0; font-weight: 650; }
 .hff-tool-page .hff-tool-table { overflow: auto; max-inline-size: 100%; padding: 3px; margin-block: .35rem .7rem; }
 .hff-tool-table table { inline-size: 100%; border-collapse: collapse; }
-.hff-tool-table :is(th,td) { text-align: start; vertical-align: top; }
+.hff-tool-table :is(th,td) {
+    padding: .5rem; border-block-end: 1px solid var(--border); text-align: start; vertical-align: top;
+}
 .hff-tool-page :is(code,pre) { font-family: var(--font-technical); }
 .hff-tool-page pre { margin-block: .5rem; padding: .75rem; color: var(--ink); background: var(--surface-subtle); }
 .hff-tool-page .hff-pill { border-radius: var(--radius-small); white-space: normal; }
@@ -55,10 +57,23 @@
 
 .hff-tool-page :is(h2,h3) { text-align: start; }
 .hff-tool-page :is(select,input:not([type="checkbox"],[type="radio"],[type="hidden"]),textarea) {
-    min-block-size: var(--control); padding-inline: .5rem; border-radius: var(--radius-small);
+    box-sizing: border-box; min-block-size: var(--control); padding-inline: .5rem;
+    border: 1px solid var(--control-border); border-radius: var(--radius-small); font: inherit;
 }
 .hff-tool-page details.media-panel:not([open]) { padding-block: .35rem; }
 
 .hff-tool-page .hff-button { flex: 0 1 auto; max-inline-size: 100%; overflow-wrap: anywhere; }
 
 #health-overview ~ .hff-tool-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); }
+
+.hff-tool-page button:not(.hff-button) {
+    min-block-size: var(--control); max-inline-size: 100%; padding: .45rem .7rem;
+    border: 1px solid var(--control-border); border-radius: var(--radius-small);
+    cursor: pointer; font: inherit; overflow-wrap: anywhere;
+}
+.hff-tool-page button:disabled { opacity: .58; cursor: default; }
+.hff-tool-page :is(.toolbar, .diagnostics-controls) {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-block: .75rem;
+}
+.hff-tool-page label:not(.hff-check) { font-weight: 630; }
+.hff-tool-page dialog { padding: clamp(.85rem, 3vw, 1.2rem); }

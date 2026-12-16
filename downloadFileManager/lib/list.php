@@ -38,10 +38,13 @@ function renderFileList(array $items, string $currentPath, array $options, strin
         <?php foreach ($items as $item): ?>
             <?php
             $relativePath = $item['relative'];
-            $downloadLink = $item['is_dir'] ? '' : build_file_url(getParentRelativePath($relativePath), $item['name']);
+            $parentPath = getParentRelativePath($relativePath);
+            $downloadLink = $item['is_dir'] ? '' : build_file_url($parentPath, $item['name']);
+            $size = $item['is_dir'] ? '' : formatBytes((int)$item['size']);
+            $modified = date('Y-m-d H:i:s', (int)$item['mtime']);
             $guard = managerGuard($relativePath, $item['identity'], $csrf);
             ?>
-            <tr data-path="<?= e($relativePath) ?>" data-guard="<?= e($guard) ?>" data-name="<?= e($item['name']) ?>" data-size="<?= $item['is_dir'] ? '' : (int)$item['size'] ?>" data-link="<?= e($downloadLink) ?>" data-modified="<?= e(date('Y-m-d H:i:s', (int)$item['mtime'])) ?>" data-folder="<?= $item['is_dir'] ? '1' : '0' ?>">
+            <tr data-path="<?= e($relativePath) ?>" data-guard="<?= e($guard) ?>" data-name="<?= e($item['name']) ?>" data-size="<?= $item['is_dir'] ? '' : (int)$item['size'] ?>" data-link="<?= e($downloadLink) ?>" data-modified="<?= e($modified) ?>" data-folder="<?= $item['is_dir'] ? '1' : '0' ?>">
                 <td><label class="fm-check"><input class="item-select" type="checkbox" aria-label="<?= e(t('انتخاب ') . $item['name']) ?>"></label></td>
                 <td>
                     <?php if ($item['is_dir']): ?>
@@ -51,14 +54,14 @@ function renderFileList(array $items, string $currentPath, array $options, strin
                     <?php else: ?>
                         <button type="button" class="item-link file item-info" title="<?= e($item['name']) ?>"><?= ApplicationShell::icon('file') ?><bdi><?= e($item['name']) ?></bdi></button>
                     <?php endif; ?>
-                    <span class="fm-mobile-meta"><?= $item['is_dir'] ? th('پوشه') : '<bdi dir="ltr">' . e(formatBytes((int)$item['size'])) . '</bdi>' ?></span>
-                    <?php if (getParentRelativePath($relativePath) !== $currentPath): ?>
-                        <a class="item-parent" href="?<?= e(buildQuery(['path'=>getParentRelativePath($relativePath)])) ?>"><bdi><?= e(getParentRelativePath($relativePath)) ?></bdi></a>
+                    <span class="fm-mobile-meta"><?= $item['is_dir'] ? th('پوشه') : '<bdi dir="ltr">' . e($size) . '</bdi>' ?></span>
+                    <?php if ($parentPath !== $currentPath): ?>
+                        <a class="item-parent" href="?<?= e(buildQuery(['path'=>$parentPath])) ?>"><bdi><?= e($parentPath) ?></bdi></a>
                     <?php endif; ?>
                 </td>
                 <td><?= $item['is_dir'] ? t('پوشه') : t('فایل') ?></td>
-                <td><bdi dir="ltr"><?= $item['is_dir'] ? '—' : e(formatBytes((int)$item['size'])) ?></bdi></td>
-                <td><bdi dir="ltr"><?= $item['mtime'] ? e(date('Y-m-d H:i:s', (int)$item['mtime'])) : '—' ?></bdi></td>
+                <td><bdi dir="ltr"><?= $item['is_dir'] ? '—' : e($size) ?></bdi></td>
+                <td><bdi dir="ltr"><?= $item['mtime'] ? e($modified) : '—' ?></bdi></td>
                 <td>
                     <details class="item-menu"><summary aria-label="<?= e(t('عملیات ') . $item['name']) ?>"><?= ApplicationShell::icon('dots') ?></summary><div class="actions fm-row-menu">
                         <?php if ($item['is_dir']): ?>

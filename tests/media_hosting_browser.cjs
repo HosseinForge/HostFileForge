@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const {setTimeout: delay} = require('node:timers/promises');
 const routes = {
     library: 'downloadFileManager/library.php',
@@ -126,17 +128,20 @@ async function workflows(ui, fixture) {
         assert.fail('Media job did not finish');
     }
 
-    async function download(selector, filename) {
+    async function download(selector, filename, width) {
         const previous = downloads.size;
         await tap(selector);
-        await eventually(async () => {
-            const item = [...downloads.values()].slice(previous).find(file => file.name === filename);
-            if (item?.state === 'canceled') assert.fail('Download canceled: ' + filename);
-            return item?.state === 'completed';
+        const guid = await eventually(async () => {
+            const entry = [...downloads.entries()].slice(previous).find(([, file]) =>
+                file.name === filename && file.state === 'completed');
+            return entry?.[0];
         }, 'Browser saved ' + filename);
+        assert.match(guid, /^[a-z0-9-]+$/i);
+        const saved = filename.replace(/([.][^.]+)$/, '-' + width + '$1');
+        await fs.rename(path.join(fixture.downloadDirectory, guid), path.join(fixture.downloadDirectory, saved));
     }
 
-    await call('Browser.setDownloadBehavior', {behavior:'allow', downloadPath:fixture.downloadDirectory, eventsEnabled:true});
+    await call('Browser.setDownloadBehavior', {behavior:'allowAndName', downloadPath:fixture.downloadDirectory, eventsEnabled:true});
     await call('Emulation.setTouchEmulationEnabled', {enabled:true, maxTouchPoints:1});
     for (const width of [320,390]) {
         try {
@@ -300,7 +305,7 @@ async function workflows(ui, fixture) {
         await navigation('#optimizer-confirm-review', '/optimizer.php');
         const restored = (await data('optimizer.php?format=json')).configuration;
         assert.deepEqual(restored.effective,initial.configuration.effective);
-        await download('header a[href="?format=json"]', 'hostfileforge-optimizer.json');
+        await download('header a[href="?format=json"]', 'hostfileforge-optimizer.json', width);
 
         await navigate(routes.diagnostics);
         await checkLayout('tool-diagnostics-' + suffix, width);
@@ -320,11 +325,13 @@ async function workflows(ui, fixture) {
         assert.equal(active.acceptance_budget.network_bytes,0);
         assert.ok(active.checks.some(check => check.id === 'state_seek64' && check.status === 'PASS'));
         await capture(suffix + '-diagnostics-probe');
-        assert.ok(await evaluate('document.querySelector("a[data-snapshot=json]").href.startsWith("blob:")'));
-        await download('a[data-snapshot=json]', 'hostfileforge-host-diagnostics.json');
-        await download('a[data-snapshot=txt]', 'hostfileforge-host-diagnostics.txt');
+        assert.equal(await evaluate('document.querySelectorAll("textarea[id^=diag-snapshot-]").length'), 1);
+        assert.equal(await evaluate('document.querySelector("a[data-snapshot=json]").href.startsWith("blob:")'), false);
+        await download('a[data-snapshot=json]', 'hostfileforge-host-diagnostics.json', width);
+        assert.equal(await evaluate('document.querySelector("a[data-snapshot=json]").href.startsWith("blob:")'), true);
+        await download('a[data-snapshot=txt]', 'hostfileforge-host-diagnostics.txt', width);
         return {state:measurement.state, bytes:measurement.traffic_bytes, diskPeak:measurement.disk_peak_bytes,
-            samples:measurement.network.length, duration:measurement.duration_seconds};
+            samples:measurement.network.length, duration:measurement.duration_seconds, snapshotAt:active.generated_at};
     }
 }
 

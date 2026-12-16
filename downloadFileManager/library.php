@@ -47,7 +47,6 @@ header('Cache-Control: no-store');
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="<?= e($csrf) ?>">
     <title><?= SiteBranding::title(t('کتابخانهٔ رسانه')) ?></title>
-    <link rel="stylesheet" href="assets/css/style.css">
     <link rel="stylesheet" href="assets/css/library.css">
     <script defer src="assets/js/library.js"></script>
     <?php ApplicationShell::head(); ?>

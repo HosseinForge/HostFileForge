@@ -48,16 +48,20 @@ function managerCanonical(string $path): bool
 {
     clearstatcache(true, $path);
     $real = realpath($path);
-    return !is_link($path) && $real !== false
-        && FileManagerState::fold(str_replace('\\', '/', $real)) === FileManagerState::fold($path);
+    if ($real === false || is_link($path)) {
+        return false;
+    }
+    $normalized = str_replace('\\', '/', $real);
+    return $normalized === $path || FileManagerState::fold($normalized) === FileManagerState::fold($path);
 }
 
 function managerSafeEntry(string $path, array $entry, int $device, bool $directoryOnly = false, bool $allowLinkedLeaf = false): void
 {
     $kind = $entry['mode'] & 0170000;
-    if ($device !== $entry['dev'] || $entry['ino'] === 0 || !managerCanonical($path)
+    if ($device !== $entry['dev'] || $entry['ino'] === 0
         || ($kind !== 0040000 && ($directoryOnly || $kind !== 0100000 || $entry['size'] < 0
-            || (!$allowLinkedLeaf && $entry['nlink'] !== 1) || !valid_media_name(basename($path))))) {
+            || (!$allowLinkedLeaf && $entry['nlink'] !== 1) || !valid_media_name(basename($path))))
+        || !managerCanonical($path)) {
         throw new JobError('fm_protected', 'مسیر دارای فایل داخلی، پیوند، عضو ویژه یا فایل‌سیستم دیگری است.', 409);
     }
 }

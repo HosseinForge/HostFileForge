@@ -154,7 +154,7 @@ async function main() {
         async function fileManager() {
             report.fileManager = await require('./professional_file_manager_browser.cjs')({
                 call, evaluate, navigate, viewport, language, preference, capture, checkLayout, axe, eventually, key, report,
-            });
+            }, fixture.password);
         }
         async function finish() {
             report.external = [...external];
@@ -163,7 +163,7 @@ async function main() {
             const overflow = report.layouts.filter(result => result.scroll > result.client + 2);
             const violations = report.axe.filter(result => result.violations.length);
             console.log(JSON.stringify({browser:report.browser, layouts:report.layouts.length, overflow:overflow.slice(0,8),
-                overflowCount:overflow.length, axe:report.axe.length, violations, interactions:report.interactions, performance:report.performance,
+                overflowCount:overflow.length, axe:report.axe.length, violations, interactions:report.interactions, performance:feature === 'quality-metrics' ? report.performance.length : report.performance,
                 fileManager:report.fileManager && {...report.fileManager,layout:report.fileManager.layout.length},
                 transfers:report.transfers,tools:report.tools,external:[...external], errors}));
             assert.deepEqual([...external],[]);
@@ -180,11 +180,15 @@ async function main() {
         await call('Network.enable');
         report.browser = (await call('Browser.getVersion')).product;
         await call('Page.addScriptToEvaluateOnNewDocument', {source: `
-            window.hffBrowser={lcp:null,cls:0,paint:null,shifts:[]};
+            window.hffBrowser={lcp:null,cls:0,paint:null,shifts:[],longTasks:[]};
             function watch(type, callback) {
                 if (PerformanceObserver.supportedEntryTypes.includes(type)) new PerformanceObserver(callback).observe({type,buffered:true});
             }
-            watch('largest-contentful-paint', list => { for (const e of list.getEntries()) hffBrowser.lcp=e.startTime; });
+            watch('largest-contentful-paint', list => { for (const e of list.getEntries()) {
+                hffBrowser.lcp=e.startTime;
+                hffBrowser.lcpElement=e.element ? {tag:e.element.tagName,id:e.element.id,area:e.size} : null;
+            }});
+            watch('longtask', list => { for (const e of list.getEntries()) hffBrowser.longTasks.push(e.duration); });
             watch('layout-shift', list => {
                 for (const e of list.getEntries()) if (!e.hadRecentInput) {
                     hffBrowser.cls+=e.value;
@@ -196,6 +200,12 @@ async function main() {
         await viewport(1440, 960);
         await call('Page.navigate', {url: new URL('dashboard.php', base).href});
         await waitPage('login.php', '.login-form');
+        if (feature === 'quality-metrics') {
+            const measureQuality = require('./performance_browser.cjs');
+            report.performance = await measureQuality({call,evaluate,navigate,viewport,capture,eventually,waitPage,signIn}, fixture);
+            await finish();
+            return;
+        }
         if (['file-manager-only','transfers-only','transfer-metrics','tools-only','tool-metrics'].includes(feature)) {
             await signIn(fixture.password);
             await waitPage('dashboard.php','.hff-overview');

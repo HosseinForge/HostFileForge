@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 
-module.exports = async function testFileManager(ui) {
+module.exports = async function testFileManager(ui, password) {
     const {call, evaluate, navigate, viewport, language, preference, capture, checkLayout, axe, eventually, key, report} = ui;
     const route = 'downloadFileManager/downloadFileManager.php';
     const listing = path => route + '?' + new URLSearchParams({path});
@@ -43,7 +43,8 @@ module.exports = async function testFileManager(ui) {
             const x = Math.round(rect.left + rect.width/2);
             const y = Math.round(rect.top + rect.height/2);
             const hit = document.elementFromPoint(x,y);
-            if (!element.contains(hit)) throw new Error('Covered by ' + (hit?.outerHTML.slice(0,200) || 'viewport edge'));
+            if (!element.contains(hit)) throw new Error('Covered by ' + (hit?.outerHTML.slice(0,160) || 'viewport edge') +
+                ' at ' + [x,y].join(',') + ' in ' + [innerWidth,innerHeight].join('x'));
             return {x,y};
         })()`);
     }
@@ -92,6 +93,7 @@ module.exports = async function testFileManager(ui) {
         await eventually(async () => !(await exists(active)),'Operation dialog closed');
     }
     async function openMenu(file) {
+        await wait('#file-view:not([aria-busy="true"]) ' + file, 'Stable listing before opening row menu');
         await tap(file + ' summary');
         await wait(file + ' .fm-row-menu:popover-open','Touch row menu for ' + file);
     }
@@ -103,6 +105,13 @@ module.exports = async function testFileManager(ui) {
         await preference('density',width === 320 ? 'comfortable' : 'compact');
         await call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
         await viewport(width,850);
+        await tap('.hff-logout button');
+        await wait('#username', 'Touch logout returns to sign in');
+        await field('#username','admin');
+        await field('#password',password);
+        await tap('.login-form button[type=submit]');
+        await wait('.hff-overview', 'Touch sign in opens dashboard');
+        await navigate(route);
         const work = 'work-' + width;
         const alpha = row(work + '/alpha.srt');
         const beta = row(work + '/گزارش-beta.srt');
@@ -125,6 +134,38 @@ module.exports = async function testFileManager(ui) {
         await capture('workflow-' + width + '-empty');
         await tap('.up-link');
         await wait(alpha);
+        const paged = 'pagination-' + width;
+        const pageOne = row(paged + '/entry-00.srt');
+        const pageTwo = row(paged + '/entry-28.srt');
+        await navigate(listing(paged) + '&limit=25', pageOne);
+        await tap(pageOne + ' .fm-check');
+        await tap('.pager a[href*="page=2"]');
+        await wait(pageTwo, 'Second page');
+        await tap(pageTwo + ' .fm-check');
+        const selection = await evaluate(`({
+            count:document.querySelector('#selection-status').textContent,
+            checked: document.querySelectorAll('.item-select:checked').length,
+            number:FilmBaz.number(2), offPage:FilmBaz.number(1)
+        })`);
+        assert.equal(selection.checked,1);
+        assert.ok(selection.count.includes(selection.number) && selection.count.includes(selection.offPage));
+        await tap('#fm-selection button[data-command=copy]');
+        const review = await evaluate('document.querySelector("#operation-content").textContent');
+        assert.ok(review.includes(paged + '/entry-00.srt') && review.includes(paged + '/entry-28.srt'));
+        await chooseDestination('sink');
+        await field('#operation-content [name=run_mode]','direct');
+        await capture('workflow-' + width + '-cross-page-confirmation');
+        await tap('#operation-confirm');
+        await eventually(() => evaluate('document.querySelector("#operation-confirm").hidden'), 'Cross-page copy completed');
+        await closeOperation();
+        await wait('#fm-selection[hidden]', 'Copied items leave selection');
+        await tap('.pager a[href*="page=1"]');
+        await wait(pageOne);
+        await tap(pageOne + ' .fm-check');
+        await field('input[name=q]', 'entry-28');
+        await wait(pageTwo, 'Changed filter');
+        await wait('#fm-selection[hidden]', 'Changing filter clears off-page selection');
+        await navigate(listing(work), alpha);
         const start = Date.now();
         await field('input[name=q]','alpha.srt');
         await eventually(async () => !(await exists(beta)) && await exists(alpha),'Debounced search result');
@@ -143,7 +184,7 @@ module.exports = async function testFileManager(ui) {
         await tap('#operation-confirm');
         await eventually(() => evaluate('document.querySelector("#operation-confirm").hidden'), 'Direct copy result');
         await closeOperation();
-        await eventually(() => evaluate('document.querySelectorAll(".item-select:checked").length === 0'),'Refreshed listing');
+        await eventually(() => evaluate('document.querySelector("#file-view").getAttribute("aria-busy") !== "true" && document.querySelectorAll(".item-select:checked").length === 0'),'Refreshed listing');
 
         await openMenu(alpha);
         await capture('workflow-' + width + '-context');

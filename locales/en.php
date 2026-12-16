@@ -2,6 +2,10 @@
 declare(strict_types=1);
 
 return [
+    'fm.selectionTotal' => '{total} selected · {offPage} on other pages · {bytes} file bytes',
+    'fm.selectionMax' => 'Selection limit is {count} items.',
+    'fm.selectionScope' => 'Selection stays within this folder and its filters.',
+    'fm.selectedIdentityChanged' => 'Some visible files changed. Select those items again if needed.',
     'optimizer.signal.observed_candidate' => 'Possible bottleneck',
     'optimizer.signal.measured_signal' => 'Measured signal',
     'optimizer.signal.unknown' => 'Unknown',

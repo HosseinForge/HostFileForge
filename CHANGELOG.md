@@ -2,6 +2,8 @@
 
 ## 0.9.0-beta.2 — development
 
+- Reduce unnecessary filesystem reads in filtered File Manager listings and keep guarded selection across pages.
+- Use a compact Diagnostics export snapshot, scope tool styles, and prevent overlapping Optimizer status reads.
 - Grouped the Media Library around bounded file selection, on-demand previews and existing persistent operation results.
 - Added benchmark budget and sample views, measured and modeled profile comparisons, and server-validated configuration reviews.
 - Grouped Hosting Diagnostics by capability and added export of the currently displayed Web probe.
