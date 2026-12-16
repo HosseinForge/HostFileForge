@@ -481,6 +481,25 @@ final class MediaLibraryJobs
             'state' => $status, 'operation' => $operation, 'public_http' => 'unverified'];
     }
 
+    private static function undoAvailable(string $id): bool
+    {
+        try {
+            foreach (MediaRename::undo($id) as $row) {
+                try {
+                    MediaFiles::confirm($row['source'], $row['identity']);
+                    if (managerEntry($row['target'], true) === null) {
+                        return true;
+                    }
+                } catch (JobError $failure) {
+                    // A changed or occupied row cannot be replayed. Other rows may still qualify.
+                }
+            }
+        } catch (JobError $failure) {
+            return false;
+        }
+        return false;
+    }
+
     public static function result(string $id, int $page = 1): array
     {
         $job = FileOperationQueue::status($id);
@@ -491,6 +510,9 @@ final class MediaLibraryJobs
         $task = FileOperationStore::mediaDetail($root, $id);
         $summary = $task['result'] ?? [];
         $summary['complete'] = $job['state'] === 'completed';
+        if ($job['type'] === 'media-hash') {
+            $summary['expected'] = ($task['expected'] ?? '') ?: null;
+        }
         if (in_array($job['type'], ['media-storage', 'media-duplicates', 'media-export'], true)) {
             $summary['root_changed_since_scan'] = MediaInventory::changedRoots($task);
         }
@@ -506,7 +528,9 @@ final class MediaLibraryJobs
         };
         $page = max(1, min(200, $page));
         return ['job' => $job, 'summary' => $summary, 'rows' => array_slice($rows, ($page - 1) * 50, 50),
-            'page' => $page, 'pages' => max(1, (int)ceil(count($rows) / 50))];
+            'page' => $page, 'pages' => max(1, (int)ceil(count($rows) / 50)),
+            'undo_available' => $job['type'] === 'media-rename'
+                && in_array($job['state'], ['completed', 'partially_completed'], true) && self::undoAvailable($id)];
     }
 
     private static function checkedHashes(array $rows): array
@@ -546,7 +570,10 @@ final class MediaLibraryJobs
                         // Changed files cannot retain a previous verification classification.
                     }
                 }
-                if (count($paths) > 1) {
+                if ($key === 'verified' && count($paths) !== count($indices)) {
+                    $rows[] = ['type' => 'identity_changed', 'paths' => $paths, 'bytes' => null,
+                        'sha256' => null, 'potential_logical_bytes' => null];
+                } elseif (count($paths) > 1) {
                     $size = $files[$indices[0]]['identity'][3];
                     $rows[] = ['type' => $type, 'paths' => $paths, 'bytes' => $size,
                         'sha256' => $key === 'verified' ? explode(':', $group, 2)[1] : null,
@@ -598,6 +625,9 @@ final class MediaLibraryJobs
         $paths = MediaFiles::selection($fields['paths'] ?? null);
         $keep = request_string($fields, 'keep');
         $task = FileOperationStore::mediaDetail($root, $id);
+        if (!empty($task['result']['partial']) || MediaInventory::changedRoots($task)) {
+            throw MediaFiles::changed();
+        }
         $known = [];
         foreach ($task['verified'] ?? [] as $group => $indices) {
             if (str_ends_with($group, ':' . $hash)) {

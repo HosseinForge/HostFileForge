@@ -183,6 +183,10 @@ final class HostingDiagnostics
                 $usable ? t('خواندن و نوشتن برای SAPI فعلی ممکن است.') . $modeText
                     : t('پوشه موجود، مستقیم و قابل نوشتن تأیید نشد.'),
                 t('مسیر و مجوز سرویس وب و Worker را بدون عمومی‌کردن پوشه وضعیت بررسی کنید.'));
+            $capacity = $usable && function_exists('disk_total_space') ? @disk_total_space($root) : false;
+            $add($role . '_capacity', t('host.volumeCapacity') . ' / ' . $scope, is_float($capacity) ? 'OBSERVED' : 'UNKNOWN',
+                is_float($capacity) ? (string)floor($capacity / 1048576) . ' MiB' : t('common.unknown'),
+                t('این مقدار سهمیه واقعی حساب را نشان نمی‌دهد.'));
             $free = $usable && function_exists('disk_free_space') ? @disk_free_space($root) : false;
             $add($role . '_free', t('فضای آزاد Volume ') . $scope, is_float($free) ? 'PASS' : 'UNKNOWN',
                 is_float($free) ? (string)floor($free / 1048576) . ' MiB' : t('فضای آزاد خوانده نشد.'),

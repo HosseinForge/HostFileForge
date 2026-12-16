@@ -1,4 +1,4 @@
-.optimizer { max-width: 1240px; overflow-wrap: anywhere; }
+.optimizer { overflow-wrap: anywhere; }
 .optimizer-header, .optimizer-header nav, .optimizer-inline, .optimizer-fields {
     display: flex;
     flex-wrap: wrap;
@@ -9,7 +9,7 @@
 .optimizer-header h1 { margin: 0; font-size: clamp(1.3rem, 3vw, 2rem); }
 .optimizer-header nav a { padding-block: .35rem; }
 .optimizer-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
-.optimizer-card { min-width: 0; margin-block-end: 1rem; padding: 1rem; border: 1px solid #596078; border-radius: .65rem; }
+.optimizer-card { min-width: 0; margin-block-end: 1rem; padding: 1rem; border: 1px solid var(--border); border-radius: .65rem; }
 .optimizer-card h2 { margin: 0 0 .75rem; font-size: 1.15rem; }
 .optimizer-card details { margin-block: .7rem; }
 .optimizer-card summary { cursor: pointer; }
@@ -29,4 +29,24 @@
 @media (max-width: 760px) {
     .optimizer-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
     .optimizer-header { align-items: flex-start; }
+}
+
+.optimizer .optimizer-grid { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 77rem) {
+    .optimizer .optimizer-grid { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
+}
+.optimizer .optimizer-header p { margin-block: .25rem 0; }
+.optimizer #benchmark-form .hff-tool-metrics { margin-block: .4rem; }
+.optimizer #benchmark-form > [type="submit"] { justify-self: start; }
+.optimizer #benchmark-cancel { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.optimizer .hff-tool-table :is(td, th) { min-inline-size: 6.5rem; }
+.optimizer #optimizer-review { inline-size: 44rem; }
+.optimizer #optimizer-review-status { overflow-wrap: anywhere; }
+
+.optimizer #optimizer-review > form { position: sticky; inset-block-end: -.75rem; background: var(--surface); padding-block: .5rem; border-block-start: 1px solid var(--border); }
+.optimizer #optimizer-review .hff-tool-table :is(td, th) { min-inline-size: 0; }
+@media (max-width: 39rem) {
+    .optimizer #optimizer-review table { table-layout: fixed; }
+    .optimizer #optimizer-review th:first-child { inline-size: 34%; }
+    .optimizer #optimizer-review :is(td,th) { padding: .35rem; font-size: .79rem; }
 }

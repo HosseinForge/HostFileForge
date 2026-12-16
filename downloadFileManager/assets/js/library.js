@@ -8,6 +8,20 @@
     const rulesForm = document.getElementById('media-rules');
     const csrf = document.querySelector('meta[name=csrf-token]').content;
     const folder = app.dataset.folder;
+    const resultHeading = document.querySelector('#media-result-title');
+    const picker = document.querySelector('#media-picker');
+    const selectionList = document.querySelector('#media-selection-list');
+    const selectionCount = document.querySelector('#media-selection-count');
+    const choose = document.querySelector('#media-choose');
+    const clearSelection = document.querySelector('#media-clear');
+    const destinationForm = document.querySelector('#media-destination');
+    const targetInput = document.querySelector('#media-zip-target');
+    let selectionRevision = 0;
+    let renameApproval = null;
+    let browsePath = folder;
+    let browsePage = 1;
+    let pickDestination = false;
+    let browsing = false;
     const terminal = ['completed', 'partially_completed', 'failed', 'cancelled'];
     const reasons = {
         unchanged: FilmBaz.t("بدون تغییر"), fm_invalid_name: FilmBaz.t("نام نامعتبر"), fm_case_only: FilmBaz.t("تغییر صرفاً بزرگی حروف"),
@@ -36,6 +50,8 @@
         download_partial_bytes: FilmBaz.t("بایت دانلود ناقص"), orphan_candidates: FilmBaz.t("موارد ناقص نیازمند بررسی"),
         claim_present: FilmBaz.t("ادعای مالکیت موجود"), ownership_unverified: FilmBaz.t("مالکیت تأیید نشده"), types: FilmBaz.t("حجم بر اساس نوع"),
         entries: FilmBaz.t("تعداد اعضا"), compressed_bytes: FilmBaz.t("حجم فشردهٔ اعلام‌شده"), complete: FilmBaz.t("عملیات پایان یافته"),
+        kind: FilmBaz.t("tools.previewType"), expected: FilmBaz.t("tools.expected"), verified_bytes: FilmBaz.t("tools.bytesVerified"),
+        logical_bytes: FilmBaz.t("بایت منطقی"), id: FilmBaz.t("tools.jobId"),
         related_jobs: FilmBaz.t("عملیات مرتبط"), root_changed_since_scan: FilmBaz.t("تغییر ریشه پس از آغاز اسکن"),
     };
 
@@ -49,7 +65,7 @@
     function action(text, parent, activate) {
         const node = element('button', text, parent);
         node.type = 'button';
-        node.addEventListener('click', () => perform(activate, node));
+        node.addEventListener('click', () => perform(() => activate(node), node));
         return node;
     }
 
@@ -81,20 +97,138 @@
     async function perform(fn, button = null) {
         status.textContent = FilmBaz.t("در حال بررسی…");
         status.dataset.error = '0';
+        const fromResult = button && result.contains(button);
         if (button) button.disabled = true;
         try {
             await fn();
+            if ((fromResult && !button.isConnected) || (button?.closest('.media-workbench, .media-tools') && !picker.open)) {
+                resultHeading.focus();
+            }
             if (status.textContent === FilmBaz.t("در حال بررسی…")) status.textContent = '';
         } catch (error) {
             status.textContent = error.message || FilmBaz.t("ارتباط با کتابخانه کامل نشد.");
             status.dataset.error = '1';
         } finally {
-            if (button) button.disabled = false;
+            if (button && (!renameApproval || button !== renameApproval.button || renameApproval.revision === selectionRevision)) button.disabled = false;
         }
     }
 
     function selected() {
         return Array.from(new Set(pathInput.value.split(/\r?\n/).map(path => path.trim()).filter(Boolean)));
+    }
+
+    function invalidateApproval() {
+        selectionRevision++;
+        if (renameApproval?.button.isConnected) {
+            renameApproval.button.remove();
+            status.textContent = FilmBaz.t("tools.stalePlan");
+        }
+        renameApproval = null;
+    }
+
+    function selectionChanged() {
+        invalidateApproval();
+        const paths = selected();
+        selectionList.replaceChildren();
+        selectionCount.textContent = FilmBaz.t("tools.selectionCount", {count: FilmBaz.number(paths.length)});
+        document.querySelector('#media-selection-empty').hidden = paths.length !== 0;
+        clearSelection.hidden = paths.length === 0;
+        for (const path of paths.slice(0, Number(app.dataset.selectionLimit))) {
+            const item = element('li', '', selectionList);
+            element('bdi', path, item).dir = 'auto';
+            const remove = element('button', FilmBaz.t("tools.remove"), item);
+            remove.type = 'button';
+            remove.setAttribute('aria-label', FilmBaz.t("tools.remove") + ' ' + path);
+            remove.addEventListener('click', () => {
+                const index = paths.indexOf(path);
+                setSelection(paths.filter(selectedPath => selectedPath !== path));
+                (selectionList.querySelectorAll('button')[index] || selectionList.querySelector('button') || choose).focus();
+            });
+        }
+    }
+
+    function setSelection(paths) {
+        pathInput.value = paths.join('\n');
+        selectionChanged();
+    }
+
+    function mark(check, item) {
+        const paths = selected();
+        if (check.checked && paths.length >= Number(app.dataset.selectionLimit)) {
+            check.checked = false;
+            document.querySelector('#media-picker-status').textContent = FilmBaz.t("tools.selectionLimit", {
+                count: FilmBaz.number(Number(app.dataset.selectionLimit)),
+            });
+            return;
+        }
+        setSelection(check.checked ? [...paths, item.relative] : paths.filter(path => path !== item.relative));
+        document.querySelector('#media-picker-status').textContent = selectionCount.textContent;
+    }
+
+    async function browse(path, page = 1) {
+        if (browsing) return;
+        browsing = true;
+        const feedback = document.querySelector('#media-picker-status');
+        const content = document.querySelector('#media-picker-content');
+        feedback.textContent = FilmBaz.t("در حال بررسی…");
+        try {
+            const data = await request('browse', {path, page});
+            browsePath = path;
+            browsePage = data.page;
+            content.replaceChildren();
+            const location = element('p', '', content);
+            const directory = element('bdi', path || '/', location);
+            directory.tabIndex = -1;
+            if (path) pickerCommand(FilmBaz.t("tools.parent"), content, () => browse(parentPath(path)));
+            if (data.truncated) element('p', FilmBaz.t("tools.browsePartial"), content);
+            const list = element('ul', '', content);
+            list.className = 'media-list';
+            const paths = new Set(selected());
+            for (const item of data.items) {
+                if (pickDestination && !item.is_dir) continue;
+                const line = element('li', '', list);
+                if (!pickDestination) {
+                    const label = element('label', '', line);
+                    label.className = 'hff-check';
+                    const check = element('input', '', label);
+                    check.type = 'checkbox';
+                    check.checked = paths.has(item.relative);
+                    check.addEventListener('change', () => mark(check, item));
+                    element('bdi', item.name, label).dir = 'auto';
+                    if (!item.is_dir) element('small', FilmBaz.number(item.size) + ' B', label);
+                }
+                if (item.is_dir) pickerCommand((pickDestination ? '' : '↳ ') + item.name, line, () => browse(item.relative));
+            }
+            if (!list.children.length) element('p', FilmBaz.t("tools.emptyFolder"), content);
+            const navigation = element('div', '', content);
+            navigation.className = 'hff-tool-actions';
+            if (browsePage > 1) pickerCommand(FilmBaz.t("صفحهٔ قبل"), navigation, () => browse(path, browsePage - 1));
+            if (browsePage < data.pages) pickerCommand(FilmBaz.t("صفحهٔ بعد"), navigation, () => browse(path, browsePage + 1));
+            feedback.textContent = FilmBaz.t("tools.page") + ' ' + FilmBaz.number(browsePage) + ' / ' + FilmBaz.number(data.pages);
+            directory.focus();
+        } catch (error) {
+            feedback.textContent = error.message;
+        } finally {
+            browsing = false;
+        }
+    }
+
+    function pickerCommand(label, parent, activate) {
+        const button = element('button', label, parent);
+        button.type = 'button';
+        button.addEventListener('click', activate);
+    }
+
+    function parentPath(path) {
+        return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+    }
+
+    function openPicker(destination) {
+        pickDestination = destination;
+        destinationForm.hidden = !destination;
+        document.querySelector('#media-picker-content').replaceChildren();
+        picker.showModal();
+        browse(browsePath);
     }
 
     function single() {
@@ -114,10 +248,33 @@
         return reasons[value] || labels[value] || value;
     }
 
+    function storageDistribution(parent, values) {
+        const types = Object.entries(values).filter(([, bytes]) => Number.isFinite(bytes) && bytes >= 0);
+        const total = types.reduce((sum, [, bytes]) => sum + bytes, 0);
+        if (!types.length || total <= 0) return;
+        const table = element('table', '', element('div', '', parent));
+        table.parentElement.className = 'hff-tool-table';
+        element('caption', labels.types, table);
+        const headers = element('tr', '', element('thead', '', table));
+        element('th', labels.type, headers).scope = 'col';
+        element('th', labels.bytes, headers).scope = 'col';
+        const body = element('tbody', '', table);
+        for (const [type, bytes] of types.sort((a, b) => b[1] - a[1])) {
+            const row = element('tr', '', body);
+            element('th', type, row).scope = 'row';
+            const cell = element('td', FilmBaz.number(bytes), row);
+            const bar = element('meter', '', cell);
+            bar.min = 0;
+            bar.max = total;
+            bar.value = bytes;
+            bar.setAttribute('aria-hidden', 'true');
+        }
+    }
+
     function rows(parent, records, keys) {
         if (!records.length) return;
         const wrapper = element('div', '', parent);
-        wrapper.className = 'media-table';
+        wrapper.className = 'media-table hff-tool-table';
         const table = element('table', '', wrapper);
         const head = element('tr', '', element('thead', '', table));
         for (const key of keys) {
@@ -131,9 +288,17 @@
                 const cell = element('td', '', row);
                 const value = record[key];
                 if (Array.isArray(value)) {
-                    for (const path of value) element('div', display(path), cell);
+                    const paths = value.length > 10 ? element('details', '', cell) : cell;
+                    if (paths !== cell) element('summary', FilmBaz.number(value.length) + ' · ' + labels.paths, paths);
+                    for (const path of value) element('bdi', display(path), element('div', '', paths)).dir = 'auto';
+                } else if (key === 'path' && typeof value === 'string') {
+                    anchor(value, 'downloadFileManager.php?' + new URLSearchParams({path: parentPath(value)}), cell).dir = 'auto';
+                } else if (key === 'job' && typeof value === 'string') {
+                    anchor(value, 'operations.php?' + new URLSearchParams({job: value}), cell).dir = 'ltr';
                 } else {
-                    const text = element('bdi', display(value), cell);
+                    const text = element('bdi', key === 'matches' && value !== null
+                        ? FilmBaz.t(value ? "tools.hashMatch" : "tools.hashMismatch") : display(value), cell);
+                    if (['url', 'sha256'].includes(key)) text.dir = 'ltr';
                     if (key === 'sha256' && value) {
                         action(FilmBaz.t("کپی هش"), cell, async () => {
                             await navigator.clipboard.writeText(text.textContent);
@@ -162,26 +327,71 @@
         }
     }
 
-    async function fileInformation() {
-        const path = single();
+    async function fileInformation(path = single(), related = true) {
+        const revision = selectionRevision;
         const data = await request('info', {path});
+        if (revision !== selectionRevision) return;
         result.replaceChildren();
-        facts(result, {...data, modified: FilmBaz.date(new Date(data.modified * 1000), {dateStyle: 'medium', timeStyle: 'short'})});
+        element('h3', data.name, result).dir = 'auto';
+        const {modified, bytes, extension, kind, media_metadata, name_hint, health} = data;
+        facts(result, {path, bytes, extension, kind: kind ?? FilmBaz.t("tools.noPreview"), media_metadata, name_hint, health,
+            modified: FilmBaz.date(new Date(modified * 1000), {dateStyle: 'medium', timeStyle: 'short'})});
+        if (data.url) {
+            const urlLabel = element('p', FilmBaz.t("tools.publicUnchecked"), result);
+            element('bdi', data.url, element('div', '', urlLabel)).dir = 'ltr';
+        }
+        for (const job of data.related_jobs || []) {
+            const route = job.type === 'upload' ? 'uploads.php?job=' : '../remote-downloader.php?job=';
+            anchor(display(job.type) + ' · ' + job.id, route + encodeURIComponent(job.id), element('div', '', result));
+        }
+        anchor(FilmBaz.t("tools.openFolder"), 'downloadFileManager.php?' + new URLSearchParams({path: parentPath(path)}), element('p', '', result));
+        if (kind) action(FilmBaz.t("tools.openPreview"), result, button => openPreview(path, data, button));
+        if (related && ['video', 'audio'].includes(kind)) {
+            action(FilmBaz.t("tools.relatedSubtitles"), result, async button => {
+                const entries = await request('related-subtitles', {path});
+                if (!button.isConnected) return;
+                const list = element('ul', '', result);
+                for (const subtitle of entries.paths) action(subtitle, element('li', '', list), () => fileInformation(subtitle, false));
+                if (!entries.paths.length) element('p', FilmBaz.t("tools.emptyFolder"), result);
+                if (entries.partial) element('p', FilmBaz.t("tools.browsePartial"), result);
+                button.remove();
+            });
+        }
+    }
+
+    async function openPreview(path, data, button) {
+        const panel = element('section', '', result);
+        panel.className = 'media-preview';
+        const heading = element('h3', FilmBaz.t("tools.openPreview"), panel);
+        heading.tabIndex = -1;
+        panel.setAttribute('aria-label', heading.textContent);
+        try {
+            await renderPreview(path, data, panel);
+            button.remove();
+            heading.focus();
+        } catch (error) {
+            panel.remove();
+            throw error;
+        }
+    }
+
+    async function renderPreview(path, data, panel) {
         const stream = 'downloadAction.php?' + new URLSearchParams({file: path});
-        anchor(FilmBaz.t("دریافت فایل"), stream, result);
+        anchor(FilmBaz.t("دریافت فایل"), stream, panel);
         if (['video', 'audio', 'image'].includes(data.kind)) {
-            const player = element(data.kind === 'image' ? 'img' : data.kind, '', result);
+            const player = element(data.kind === 'image' ? 'img' : data.kind, '', panel);
             player.src = stream + '&preview=1';
             if (data.kind === 'image') {
                 player.alt = data.name;
             } else {
                 player.controls = true;
                 player.preload = 'metadata';
+                element('p', FilmBaz.t("tools.previewMayVary"), panel);
                 player.addEventListener('loadedmetadata', () => {
                     const metadata = {};
                     if (Number.isFinite(player.duration)) metadata[FilmBaz.t("مدت پخش (ثانیه)")] = Math.round(player.duration);
                     if (player.videoWidth) metadata[FilmBaz.t("وضوح قابل پخش")] = `${player.videoWidth} × ${player.videoHeight}`;
-                    facts(result, metadata);
+                    facts(panel, metadata);
                 }, {once: true});
             }
             player.addEventListener('error', () => {
@@ -190,12 +400,12 @@
         }
         if (data.kind === 'text') {
             const preview = await request('text', {path});
-            element('p', `${preview.encoding} · ${preview.cues ?? '—'} Cue${preview.truncated ? FilmBaz.t(" · پیش‌نمایش محدود") : ''}`, result);
-            const field = element('input', '', result);
+            element('p', `${preview.encoding} · ${preview.cues ?? '—'} Cue${preview.truncated ? FilmBaz.t(" · پیش‌نمایش محدود") : ''}`, panel);
+            const field = element('input', '', panel);
             field.type = 'search';
             field.placeholder = FilmBaz.t("جستجو در متن");
             field.setAttribute('aria-label', FilmBaz.t("جستجو در متن"));
-            const text = element('pre', preview.text, result);
+            const text = element('pre', preview.text, panel);
             text.dir = 'auto';
             field.addEventListener('input', () => {
                 const query = field.value.trim().toLocaleLowerCase();
@@ -219,18 +429,28 @@
     async function planRename() {
         const paths = selected();
         const rules = readRules();
+        invalidateApproval();
+        const revision = selectionRevision;
         const plan = await request('plan', {}, {paths, rules});
+        if (revision !== selectionRevision) {
+            status.textContent = FilmBaz.t("tools.stalePlan");
+            return;
+        }
         result.replaceChildren();
         rows(result, plan.rows.map(row => ({...row, reason: row.reason ? display(row.reason) : FilmBaz.t("آماده")})), ['source', 'target', 'reason']);
         const conflicts = plan.rows.filter(row => row.reason && row.reason !== 'unchanged');
         if (conflicts.length) {
             action(FilmBaz.t("خارج کردن موارد دارای تعارض و بازبینی"), result, async () => {
                 const drop = new Set(conflicts.map(row => row.source));
-                pathInput.value = paths.filter(path => !drop.has(path)).join('\n');
+                setSelection(paths.filter(path => !drop.has(path)));
                 if (selected().length) await planRename();
             });
         } else if (plan.rows.some(row => row.reason === null)) {
-            action(FilmBaz.t("تأیید و ثبت تغییر نام"), result, () => enqueue('media-rename', {paths, rules, approval: plan.approval}));
+            const button = action(FilmBaz.t("تأیید و ثبت تغییر نام"), result, async () => {
+                if (revision !== selectionRevision) throw new Error(FilmBaz.t("tools.stalePlan"));
+                await enqueue('media-rename', {paths, rules, approval: plan.approval});
+            });
+            renameApproval = {revision, button};
         }
     }
 
@@ -242,13 +462,20 @@
 
     async function showJob(id, page = 1) {
         const data = await request('result', {id, page});
+        if (renameApproval?.button.isConnected) invalidateApproval();
         result.replaceChildren();
         const job = data.job;
+        result.dataset.state = job.state;
+        result.dataset.job = id;
         status.textContent = `${display(job.state)}${job.reason ? ' · ' + display(job.reason) : ''}`;
         const toolbar = element('div', '', result);
         toolbar.className = 'toolbar';
-        anchor(FilmBaz.t("مرکز عملیات"), 'operations.php', toolbar);
-        action(FilmBaz.t("به‌روزرسانی نتیجه"), toolbar, () => showJob(id, page));
+        anchor(FilmBaz.t("tools.openJob"), 'operations.php?' + new URLSearchParams({job: id}), toolbar);
+        if (job.state === 'completed' && job.destination) {
+            const path = job.type === 'media-extract' ? job.destination : parentPath(job.destination);
+            anchor(FilmBaz.t("tools.openFolder"), 'downloadFileManager.php?' + new URLSearchParams({path}), toolbar);
+        }
+        action(FilmBaz.t("به‌روزرسانی نتیجه"), toolbar, () => showJob(id, page)).dataset.mediaRefresh = '';
         const control = command => async () => {
             await request('control', {id}, {command});
             await showJob(id, page);
@@ -257,7 +484,7 @@
             action(FilmBaz.t("اجرای یک گام"), toolbar, async () => {
                 await request('advance', {id}, {});
                 await showJob(id, page);
-            });
+            }).dataset.mediaAdvance = '';
             action(FilmBaz.t("مکث"), toolbar, control('pause'));
         }
         if (job.state === 'paused') action(FilmBaz.t("ادامه"), toolbar, control('resume'));
@@ -265,7 +492,7 @@
         if (!terminal.includes(job.state) && !['publishing', 'published'].includes(job.phase)) {
             action(FilmBaz.t("لغو"), toolbar, control('cancel'));
         }
-        if (['completed', 'partially_completed'].includes(job.state) && job.type === 'media-rename') {
+        if (data.undo_available) {
             action(FilmBaz.t("بازگردانی موارد قابل بازیابی"), toolbar, () => confirmUndo(id));
         }
         if (job.state === 'completed' && ['media-export', 'media-hash'].includes(job.type)) {
@@ -273,12 +500,30 @@
                 anchor(format.toUpperCase(), endpoint('export', {id, format}), toolbar);
             }
         }
-        facts(result, {entries: job.processed_files ?? null, bytes: job.verified_bytes || job.committed_bytes || job.processed_bytes || 0, ...data.summary});
-        if (data.rows.length) rows(result, data.rows, Object.keys(data.rows[0]));
-        if (job.state === 'completed' && job.type === 'media-duplicates') {
-            for (const group of data.rows.filter(row => row.type === 'verified_duplicate')) {
-                action(FilmBaz.t("انتخاب نسخه‌های اضافی برای سطل زباله"), result, () => chooseDuplicates(id, group));
+        if (job.type === 'media-hash') {
+            facts(result, {id, entries: job.processed_files, verified_bytes: job.verified_bytes, ...data.summary});
+            if (job.total_bytes > 0) {
+                const progress = element('progress', '', result);
+                progress.setAttribute('aria-label', labels.verified_bytes);
+                progress.max = job.total_bytes;
+                if (typeof job.verified_bytes === 'number') progress.value = job.verified_bytes;
             }
+        } else if (job.type === 'media-storage' && data.summary.types && typeof data.summary.types === 'object') {
+            const {types, ...inventory} = data.summary;
+            facts(result, {id, ...inventory});
+            storageDistribution(result, types);
+        } else {
+            facts(result, {id, entries: job.processed_files ?? null, ...data.summary});
+        }
+        if (data.rows.length) {
+            if (job.type === 'media-duplicates') showDuplicates(id, job, data);
+            else rows(result, data.rows, Array.from(new Set(data.rows.flatMap(row => Object.keys(row)))));
+        }
+        if (job.type === 'media-export' && data.rows.some(row => row.url)) {
+            action(FilmBaz.t("tools.copyLinks"), toolbar, async () => {
+                await navigator.clipboard.writeText(data.rows.map(row => row.url).filter(Boolean).join('\n'));
+                status.textContent = FilmBaz.t("tools.copiedLinks");
+            });
         }
         if (data.page > 1) action(FilmBaz.t("صفحهٔ قبل"), toolbar, () => showJob(id, data.page - 1));
         if (data.page < data.pages) action(FilmBaz.t("صفحهٔ بعد"), toolbar, () => showJob(id, data.page + 1));
@@ -290,26 +535,70 @@
         action(FilmBaz.t("تأیید بازگردانی"), result, () => enqueue('media-undo', {original: id}));
     }
 
+    function showDuplicates(id, job, data) {
+        element('p', FilmBaz.t("tools.reclaimHelp"), result);
+        const verified = data.rows.filter(row => row.type === 'verified_duplicate');
+        for (const group of verified) {
+            const detail = element('details', '', result);
+            element('summary', FilmBaz.t("tools.duplicateGroup") + ' · ' + FilmBaz.number(group.paths.length), detail);
+            rows(detail, [group], ['sha256', 'bytes', 'paths', 'potential_logical_bytes']);
+            if (job.state === 'completed' && !data.summary.root_changed_since_scan && !data.summary.partial) {
+                action(FilmBaz.t("انتخاب نسخه‌های اضافی برای سطل زباله"), detail, () => chooseDuplicates(id, group));
+            }
+        }
+        rows(result, data.rows.filter(row => row.type !== 'verified_duplicate'), ['type', 'paths', 'bytes']);
+    }
+
     function chooseDuplicates(id, group) {
         result.replaceChildren();
-        element('p', FilmBaz.t("نسخه‌هایی را که باید به سطل زباله منتقل شوند انتخاب کنید. دست‌کم یک نسخه باید باقی بماند."), result);
-        const checks = group.paths.map(path => {
-            const label = element('label', '', result);
+        element('p', FilmBaz.t("tools.keepDuplicate"), result);
+        const field = element('fieldset', '', result);
+        element('legend', FilmBaz.t("tools.duplicateGroup"), field);
+        const choices = group.paths.map(path => {
+            const label = element('label', '', field);
+            label.className = 'hff-check';
             const input = element('input', '', label);
-            input.type = 'checkbox';
+            input.type = 'radio';
+            input.name = 'retained-copy';
             input.value = path;
-            element('bdi', path, label);
+            element('bdi', path, label).dir = 'auto';
             return input;
         });
-        action(FilmBaz.t("تأیید انتقال به سطل زباله"), result, async () => {
-            const paths = checks.filter(input => input.checked).map(input => input.value);
-            const keep = checks.find(input => !input.checked)?.value;
-            if (!paths.length || !keep) throw new Error(FilmBaz.t("موارد انتقال و دست‌کم یک نسخهٔ باقی‌مانده را مشخص کنید."));
+        const move = element('fieldset', '', result);
+        element('legend', FilmBaz.t("انتخاب نسخه‌های اضافی برای سطل زباله"), move);
+        let selectedMoves = [];
+        const submit = action(FilmBaz.t("تأیید انتقال به سطل زباله"), result, async () => {
+            const keep = choices.find(input => input.checked)?.value;
+            if (!keep) return;
+            const paths = selectedMoves.filter(input => input.checked).map(input => input.value);
+            if (paths.length > Number(app.dataset.selectionLimit)) {
+                throw new Error(FilmBaz.t("tools.selectionLimit", {count: FilmBaz.number(Number(app.dataset.selectionLimit))}));
+            }
             const data = await request('trash-duplicates', {id}, {paths, keep, sha256: group.sha256, confirmed: true, request: token()});
             result.replaceChildren();
             rows(result, data.rows, ['path', 'job', 'reason']);
             anchor(FilmBaz.t("مرکز عملیات"), 'operations.php', result);
         });
+        submit.disabled = true;
+        move.hidden = true;
+        for (const choice of choices) choice.addEventListener('change', () => {
+            move.querySelectorAll('label').forEach(label => label.remove());
+            move.hidden = false;
+            submit.disabled = true;
+            selectedMoves = group.paths.filter(path => path !== choice.value).map(path => {
+                const label = element('label', '', move);
+                label.className = 'hff-check';
+                const check = element('input', '', label);
+                check.type = 'checkbox';
+                check.value = path;
+                check.addEventListener('change', () => {
+                    submit.disabled = !selectedMoves.some(input => input.checked);
+                });
+                element('bdi', path, label).dir = 'auto';
+                return check;
+            });
+        });
+        action(FilmBaz.t("به‌روزرسانی نتیجه"), result, () => showJob(id));
     }
 
     async function folders() {
@@ -372,6 +661,24 @@
         if (tool === 'media-hash') return enqueue(tool, {paths: selected(), expected: document.getElementById('media-expected').value.trim()});
         return enqueue(tool, {paths: selected().length ? selected() : [folder]});
     }
+
+    choose.addEventListener('click', () => openPicker(false));
+    document.querySelector('#media-choose-destination').addEventListener('click', () => openPicker(true));
+    destinationForm.addEventListener('submit', event => {
+        event.preventDefault();
+        if (browsing) return;
+        const name = document.querySelector('#media-target-name').value.trim();
+        if (!name || /[\\/]/.test(name) || name === '.' || name === '..') return;
+        targetInput.value = browsePath ? browsePath + '/' + name : name;
+        picker.close();
+    });
+    pathInput.addEventListener('input', selectionChanged);
+    rulesForm.addEventListener('input', invalidateApproval);
+    clearSelection.addEventListener('click', () => {
+        setSelection([]);
+        choose.focus();
+    });
+    selectionChanged();
 
     for (const button of app.querySelectorAll('button[data-ui]')) {
         button.addEventListener('click', () => perform(() => dispatch(button.dataset.ui), button));

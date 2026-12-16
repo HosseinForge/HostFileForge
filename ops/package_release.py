@@ -43,7 +43,7 @@ RUNTIME = (
     "lib/project.json", "lib/ProjectIdentity.php", "lib/SiteBranding.php",
     "assets/brand/hostfileforge.svg", "assets/brand/favicon.svg", "assets/js/site-branding.js",
     "dashboard.php", "lib/ApplicationShell.php", "lib/DashboardSnapshot.php", "templates/login-page.php",
-    "assets/css/design-tokens.css", "assets/css/components.css", "assets/css/application-shell.css",
+    "assets/css/design-tokens.css", "assets/css/components.css", "assets/css/application-shell.css", "assets/css/tool-workspace.css", "assets/js/diagnostic-snapshot.js",
     "assets/js/preferences.js", "assets/js/application-shell.js",
     "lib/TransferConsole.php", "assets/css/transfer-console.css", "assets/js/transfer-console.js",
 )
@@ -60,7 +60,7 @@ PUBLIC_TESTS = (
     "file_operations_driver.php", "media_library.py", "uploads.py", "hash_vectors.js", "drive.php", "fault-drive.php",
     "crash-drive.php", "initialization.py", "optimizer_web.py", "mission07.py", "mission07_browser.cjs", "branding.py",
     "directory_helper_acceptance.php", "directory_helper_container.sh", "application_shell.py", "application_shell_browser.cjs",
-    "professional_file_manager_browser.cjs", "unified_transfer_browser.cjs",
+    "professional_file_manager_browser.cjs", "unified_transfer_browser.cjs", "media_hosting_browser.cjs",
 )
 SCREENSHOTS = ("login-en", "login-fa", "downloader-en", "downloader-fa", "file-manager",
                "uploads", "operations", "trash", "media-library", "optimizer", "mobile", "branding-en", "branding-fa")

@@ -88,12 +88,14 @@ class Shell(unittest.TestCase):
                          site_logo_url=f'assets/site-branding/{name}', site_favicon_url=f'assets/site-branding/{name}')
 
     def configure_environment(self):
-        if not OPTIONS.transfer_metrics:
+        if not (OPTIONS.transfer_metrics or OPTIONS.tool_metrics):
             return
         probe = self.h.path / 'transfer-metrics.php'
+        pages = ['library.php', 'optimizer.php', 'hosting-diagnostics.php', 'downloadFileManager.php'] if OPTIONS.tool_metrics else [
+            'remote-downloader.php', 'uploads.php', 'operations.php']
         probe.write_text("""<?php
             $name = basename($_SERVER['SCRIPT_NAME'] ?? '');
-            if (in_array($name,['remote-downloader.php','uploads.php','operations.php'],true) && !isset($_GET['view'])) {
+            if (in_array($name,REPORT_PAGES,true) && !isset($_GET['view']) && !isset($_GET['format'])) {
                 $page = $name === 'operations.php' && ($_GET['tab'] ?? '') === 'trash' ? 'trash' : $name;
                 register_shutdown_function(static function () use ($page): void {
                     $facts = ['page'=>$page,'peak_php_bytes'=>memory_get_peak_usage(true),
@@ -101,7 +103,7 @@ class Shell(unittest.TestCase):
                     file_put_contents(getenv('HFF_TRANSFER_METRICS'),json_encode($facts) . PHP_EOL,FILE_APPEND | LOCK_EX);
                 });
             }
-        """, encoding='utf-8')
+        """.replace('REPORT_PAGES', json.dumps(pages)), encoding='utf-8')
         self.transfer_measurements = self.h.path / 'php-transfer-metrics.jsonl'
         self.h.env['HFF_TRANSFER_METRICS'] = str(self.transfer_measurements)
         self.php_additional_ini = ['-d', 'auto_prepend_file=' + str(probe)]
@@ -286,6 +288,20 @@ class Shell(unittest.TestCase):
             self.assertIn(b'remote-fixture.mkv', body)
         self.assertFalse((durable / 'jobs').exists())
 
+    def tool_fixtures(self):
+        subtitle = b'1\n00:00:00,000 --> 00:00:01,000\nLocal subtitle fixture\n'
+        self.h.source(300 * 1024)
+        for width in (320, 390):
+            folder = self.h.downloads / f'media-{width}'
+            folder.mkdir()
+            for filename in ('alpha.srt', 'copy.srt'):
+                (folder / filename).write_bytes(subtitle)
+            (folder / 'existing.srt').write_bytes(b'other subtitle')
+        downloads = self.h.path / 'browser-exports'
+        downloads.mkdir()
+        return {'origin': self.h.origin, 'hash': hashlib.sha256(subtitle).hexdigest(),
+                'downloadDirectory': str(downloads)}
+
     def test_browser(self):
         if not OPTIONS.chrome:
             self.skipTest('Set --chrome to a local Chromium executable')
@@ -294,6 +310,7 @@ class Shell(unittest.TestCase):
         if OPTIONS.transfer_metrics:
             self.fixture_transfer_history()
         transfer_fixture = self.transfer_fixtures() if OPTIONS.transfers_only else None
+        tools_fixture = self.tool_fixtures() if OPTIONS.tools_only else None
         if OPTIONS.file_manager or OPTIONS.file_manager_only:
             for width in (320, 390):
                 folder = self.h.downloads / f'work-{width}'
@@ -325,10 +342,11 @@ class Shell(unittest.TestCase):
         result = subprocess.run([shutil.which('node') or 'node', str(runner), self.url, OPTIONS.chrome,
                                  str(profile), OPTIONS.output or '', OPTIONS.axe or '',
                                  'matrix' if OPTIONS.matrix else 'smoke',
-                                 'transfers-only' if OPTIONS.transfers_only else 'transfer-metrics' if OPTIONS.transfer_metrics
+                                 'tools-only' if OPTIONS.tools_only else 'tool-metrics' if OPTIONS.tool_metrics
+                                 else 'transfers-only' if OPTIONS.transfers_only else 'transfer-metrics' if OPTIONS.transfer_metrics
                                  else 'file-manager-only' if OPTIONS.file_manager_only else 'file-manager' if OPTIONS.file_manager else ''],
                                 input=json.dumps({'password': self.password, 'brand': BRANDS[OPTIONS.brand],
-                                                  'transfers':transfer_fixture}).encode(),
+                                                  'transfers':transfer_fixture, 'tools':tools_fixture}).encode(),
                                 capture_output=True, timeout=350)
         self.assertEqual(result.returncode, 0, (result.stderr + result.stdout).decode(errors='replace'))
         if OPTIONS.file_manager or OPTIONS.file_manager_only:
@@ -354,6 +372,29 @@ class Shell(unittest.TestCase):
                 self.assertFalse(list(self.h.state.rglob('trash/' + transfer_fixture['jobs'][str(width)]['purge'])))
             self.assertEqual(digest(self.h.downloads / 'mobile-expired.mkv'),transfer_fixture['sha'])
             self.assertEqual((self.h.downloads / 'mobile-unknown.mkv').read_bytes(),b'bounded binary sample')
+        if tools_fixture:
+            for width in (320, 390):
+                folder = self.h.downloads / f'media-{width}'
+                expected = tools_fixture['hash']
+                self.assertEqual(hashlib.sha256((folder / 'alpha.srt').read_bytes()).hexdigest(), expected)
+                self.assertFalse((folder / 'copy.srt').exists())
+                self.assertFalse((folder / 'renamed.srt').exists())
+                self.assertEqual((folder / 'existing.srt').read_bytes(), b'other subtitle')
+                self.assertEqual(hashlib.sha256((folder / 'extracted' / 'alpha.srt').read_bytes()).hexdigest(), expected)
+                with zipfile.ZipFile(folder / 'selection.zip') as archive:
+                    self.assertIsNone(archive.testzip())
+                    self.assertEqual(hashlib.sha256(archive.read('alpha.srt')).hexdigest(), expected)
+            exports = Path(tools_fixture['downloadDirectory'])
+            snapshots = sorted(exports.glob('hostfileforge-host-diagnostics*.json'))
+            self.assertTrue(snapshots)
+            self.assertTrue(all(json.loads(file.read_text(encoding='utf-8'))['active_probe'] for file in snapshots))
+            self.assertTrue(list(exports.glob('hostfileforge-host-diagnostics*.txt')))
+            self.assertTrue(list(exports.glob('hostfileforge-optimizer*.json')))
+        if OPTIONS.tool_metrics and OPTIONS.output:
+            records = [json.loads(line) for line in self.transfer_measurements.read_text().splitlines()]
+            self.assertEqual({row['page'] for row in records}, {'library.php', 'optimizer.php',
+                             'hosting-diagnostics.php', 'downloadFileManager.php'})
+            (Path(OPTIONS.output) / 'php-tool-metrics.json').write_text(json.dumps(records,indent=2),encoding='utf-8')
         if OPTIONS.transfer_metrics and OPTIONS.output:
             records = [json.loads(line) for line in self.transfer_measurements.read_text().splitlines()]
             self.assertEqual({row['page'] for row in records},{'remote-downloader.php','uploads.php','operations.php','trash'})
@@ -417,6 +458,8 @@ if __name__ == '__main__':
     parser.add_argument('--file-manager-only', action='store_true')
     parser.add_argument('--transfers-only', action='store_true')
     parser.add_argument('--transfer-metrics', action='store_true')
+    parser.add_argument('--tools-only', action='store_true')
+    parser.add_argument('--tool-metrics', action='store_true')
     parser.add_argument('--benchmark', action='store_true')
     parser.add_argument('--scratch', default=tempfile.gettempdir())
     parser.add_argument('--brand', type=int, choices=range(len(BRANDS)), default=0)

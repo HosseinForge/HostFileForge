@@ -33,7 +33,9 @@ try {
             exit;
         }
         json_response(match ($action) {
+            'browse' => media_browse($path, request_string($_GET, 'page')),
             'info' => MediaFiles::information($path),
+            'related-subtitles' => MediaFiles::relatedSubtitles($path),
             'text' => MediaFiles::text($path),
             'archive' => MediaArchive::inspect($path),
             'folders' => MediaFiles::folders(),
@@ -68,4 +70,14 @@ try {
 } catch (Throwable $failure) {
     error_log('HostFileForge media library request could not be completed.');
     json_response(['reason' => 'media_storage', 'message' => t('درخواست کتابخانه کامل نشد.')], 503);
+}
+
+/** Reuse the File Manager's validated single-folder listing without exposing file identities. */
+function media_browse(string $path, string $page): array
+{
+    require_once __DIR__ . '/lib/Browse.php';
+    $listing = FileManagerBrowse::page($path, FileManagerBrowse::options(['limit' => '25', 'page' => $page]));
+    $listing['items'] = array_map(static fn(array $item): array =>
+        array_intersect_key($item, array_flip(['relative', 'name', 'is_dir', 'size'])), $listing['items']);
+    return $listing;
 }

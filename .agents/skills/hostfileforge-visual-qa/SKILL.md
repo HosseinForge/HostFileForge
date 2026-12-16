@@ -8,3 +8,5 @@ Take a synthetic loopback baseline. Use `tests/application_shell.py` when testin
 Use `--file-manager` to exercise real synthetic file operations with touch events at 320 and 390 CSS pixels. Verify the final files separately on disk and distinguish emulation results from physical device testing.
 
 Use `--transfers-only` for actual small download and upload transfers, including a durable pause, real source reselection, verified publication and signed Trash purge. Test both a different file of the same size and the correct file on upload resume.
+
+Use `--tools-only` for the two-width emulated touch test of Media Library, Optimizer and Hosting Diagnostics. Use `--tool-metrics` for the paired PHP and browser measurements. Keep snapshots from synthetic runs private.

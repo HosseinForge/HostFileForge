@@ -2,6 +2,9 @@
 
 ## 0.9.0-beta.2 — development
 
+- Grouped the Media Library around bounded file selection, on-demand previews and existing persistent operation results.
+- Added benchmark budget and sample views, measured and modeled profile comparisons, and server-validated configuration reviews.
+- Grouped Hosting Diagnostics by capability and added export of the currently displayed Web probe.
 - Probe directory publication on the destination and preserve the existing durable recovery protocol.
 - Support an optional administrator-installed Linux helper without making FFI or a native executable mandatory for the base installation.
 - Report effective directory capabilities by SAPI and destination, and retain version-1 state.

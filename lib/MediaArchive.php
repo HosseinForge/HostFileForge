@@ -6,6 +6,12 @@ final class MediaArchive
     private const MIB = 1048576;
     private const MAX_RATIO = 100;
     private const MAX_DEPTH = 12;
+    private const SIZE_LIMITS = [
+        'members' => [400, 800],
+        'entry_bytes' => [64 * self::MIB, 128 * self::MIB],
+        'total_bytes' => [192 * self::MIB, 512 * self::MIB],
+    ];
+
 
     public static function supported(): bool
     {
@@ -16,11 +22,7 @@ final class MediaArchive
     public static function limits(): array
     {
         $limits = [];
-        foreach ([
-            'members' => [400, 800],
-            'entry_bytes' => [64 * self::MIB, 128 * self::MIB],
-            'total_bytes' => [192 * self::MIB, 512 * self::MIB],
-        ] as $key => [$default, $maximum]) {
+        foreach (self::SIZE_LIMITS as $key => [$default, $maximum]) {
             $setting = 'archive_max_' . $key;
             $value = array_key_exists($setting, FILMBAZ) ? FILMBAZ[$setting] : $default;
             if (!is_int($value) || $value < 1 || $value > $maximum) {
@@ -29,6 +31,13 @@ final class MediaArchive
             $limits[$key] = $value;
         }
         return $limits;
+    }
+
+    public static function limitView(): array
+    {
+        return ['effective' => self::limits(),
+            'maximum' => array_map(static fn(array $bounds): int => $bounds[1], self::SIZE_LIMITS),
+            'ratio' => self::MAX_RATIO, 'depth' => self::MAX_DEPTH];
     }
 
     private static function supportedZip(): void

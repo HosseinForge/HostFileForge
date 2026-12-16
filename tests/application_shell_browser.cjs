@@ -43,12 +43,21 @@ async function main() {
         const pending = new Map();
         const errors = [];
         const external = new Set();
+        const downloads = new Map();
         let sequence = 0;
         socket.addEventListener('message', event => {
             const message = JSON.parse(event.data);
             if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
             if (message.method === 'Network.requestWillBeSent' && /^https?:/.test(message.params.request.url) &&
                 new URL(message.params.request.url).origin !== base.origin) external.add(new URL(message.params.request.url).origin);
+            if (message.method === 'Browser.downloadWillBegin') {
+                const {guid, suggestedFilename} = message.params;
+                downloads.set(guid, {name:suggestedFilename, state:'inProgress'});
+            }
+            if (message.method === 'Browser.downloadProgress') {
+                const entry = downloads.get(message.params.guid);
+                if (entry) entry.state = message.params.state;
+            }
             const receiver = pending.get(message.id);
             if (!receiver) return;
             pending.delete(message.id);
@@ -156,7 +165,7 @@ async function main() {
             console.log(JSON.stringify({browser:report.browser, layouts:report.layouts.length, overflow:overflow.slice(0,8),
                 overflowCount:overflow.length, axe:report.axe.length, violations, interactions:report.interactions, performance:report.performance,
                 fileManager:report.fileManager && {...report.fileManager,layout:report.fileManager.layout.length},
-                transfers:report.transfers,external:[...external], errors}));
+                transfers:report.transfers,tools:report.tools,external:[...external], errors}));
             assert.deepEqual([...external],[]);
             assert.deepEqual(errors,[]);
             assert.equal(overflow.length,0,'Viewport overflow');
@@ -187,15 +196,21 @@ async function main() {
         await viewport(1440, 960);
         await call('Page.navigate', {url: new URL('dashboard.php', base).href});
         await waitPage('login.php', '.login-form');
-        if (['file-manager-only','transfers-only','transfer-metrics'].includes(feature)) {
+        if (['file-manager-only','transfers-only','transfer-metrics','tools-only','tool-metrics'].includes(feature)) {
             await signIn(fixture.password);
             await waitPage('dashboard.php','.hff-overview');
             if (feature === 'file-manager-only') await fileManager();
             else {
-                const transfers = require('./unified_transfer_browser.cjs');
-                const tools = {call,evaluate,navigate,viewport,language,preference,capture,checkLayout,axe,eventually,key,report,base};
-                if (feature === 'transfers-only') report.transfers = await transfers.workflows(tools,fixture.transfers);
-                else report.performance = await transfers.measure(tools);
+                const tools = {call,evaluate,navigate,viewport,language,preference,capture,checkLayout,axe,eventually,key,report,base,downloads};
+                if (feature === 'tools-only' || feature === 'tool-metrics') {
+                    const workflows = require('./media_hosting_browser.cjs');
+                    if (feature === 'tools-only') report.tools = await workflows.workflows(tools, fixture.tools);
+                    else report.performance = await workflows.measure(tools);
+                } else {
+                    const transfers = require('./unified_transfer_browser.cjs');
+                    if (feature === 'transfers-only') report.transfers = await transfers.workflows(tools,fixture.transfers);
+                    else report.performance = await transfers.measure(tools);
+                }
             }
             await finish();
             return;

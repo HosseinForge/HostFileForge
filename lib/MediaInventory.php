@@ -8,6 +8,12 @@ final class MediaInventory
     private const MAX_CANDIDATES = 3500;
     private const HASH_SLICE = 16777216;
 
+    /** @return array{entries: int, candidates: int} */
+    public static function limits(): array
+    {
+        return ['entries' => self::MAX_ENTRIES, 'candidates' => self::MAX_CANDIDATES];
+    }
+
     public static function scan(array &$task, array &$job, float $deadline): bool
     {
         $task['result'] ??= ['files' => 0, 'folders' => 0, 'bytes' => 0, 'partial' => false, 'skipped' => 0,

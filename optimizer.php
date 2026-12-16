@@ -27,10 +27,15 @@ if ($action !== 'benchmark_status') {
     touch_session();
 }
 $csrf = csrf_token();
+$completedAction = '';
+if ($method === 'GET' && $action !== 'benchmark_status') {
+    $completedAction = request_string($_SESSION, 'optimizer_completed_action');
+    unset($_SESSION['optimizer_completed_action']);
+}
 session_write_close();
 $async = request_string($_SERVER, 'HTTP_X_FILMBAZ_JSON') === '1' || $action === 'benchmark_status';
 $error = '';
-$notice = match (request_string($_GET, 'done')) {
+$notice = match ($completedAction) {
     'benchmark' => t('نتیجهٔ آزمون به‌روز شد.'),
     'analysis' => t('تحلیل جدید در دسترس است.'),
     'configuration' => t('نسخهٔ تنظیمات ثبت شد.'),
@@ -43,8 +48,7 @@ try {
     $root = OptimizerStore::root($action === 'benchmark_status' ? ['benchmarks', 'temp'] : ['benchmarks', 'metrics', 'reports', 'recommendations', 'config-history', 'temp']);
     $benchmark = new OptimizerBenchmark($root);
     if ($method === 'GET' && $action === 'benchmark_status') {
-        $latest = $benchmark->status();
-        json_response(['status' => 'ok', 'state' => $latest['state'] ?? 'idle', 'id' => $latest['id'] ?? null]);
+        json_response(['status' => 'ok'] + $benchmark->progress());
     }
     $configuration = OptimizerConfig::view($root);
     $recommendationPath = $root . '/recommendations/latest.json';
@@ -58,15 +62,27 @@ try {
 
     if ($method === 'POST') {
         $confirmed = request_string($_POST, 'confirmed') === 'yes';
+        if ($action === 'preview_configuration') {
+            $operation = request_string($_POST, 'operation');
+            $review = optimizer_review($operation, $configuration, $eligible ? $cached : null, $csrf);
+            json_response(['status' => 'ok'] + $review);
+        }
         $done = match ($action) {
             'benchmark_start' => optimizer_start_benchmark($benchmark, $confirmed),
             'benchmark_cancel' => optimizer_cancel_benchmark($benchmark),
             'analyze' => optimizer_analyze($root, $benchmark, $configuration, $recommendationPath),
-            'apply', 'apply_profile', 'default', 'rollback' => optimizer_change($root, $action, $confirmed, $eligible ? $cached : null),
+            'apply', 'apply_profile', 'default', 'rollback' => optimizer_change($root, $action, $confirmed, $configuration, $eligible ? $cached : null, $csrf),
             'clear_metrics' => optimizer_clear($root, $confirmed, $recommendationPath),
             'clear_benchmarks' => optimizer_clear($root, $confirmed, $recommendationPath, $benchmark),
             default => throw new JobError('optimizer_action', t('عملیات درخواستی معتبر نیست.'), 400),
         };
+        if ($done !== 'benchmark' || $action === 'benchmark_start') {
+            session_start();
+            if (isLoggedIn()) {
+                $_SESSION['optimizer_completed_action'] = $done;
+            }
+            session_write_close();
+        }
         if ($async) {
             json_response(['status' => 'ok', 'done' => $done]);
         }
@@ -88,7 +104,6 @@ try {
         echo OptimizerReport::encode($report, $format);
         exit;
     }
-    $environment = (new HostingDiagnostics())->collect(false, false, $monitor['scheduler'] ?? []);
     $benchmarkHistory = $benchmark->history();
     $benchmarkLimits = OptimizerBenchmark::limits();
     $profiles = require __DIR__ . '/config.profiles.php';
@@ -166,32 +181,87 @@ function optimizer_analyze(string $root, OptimizerBenchmark $benchmark, array $c
     return 'analysis';
 }
 
-/** @param array<string, mixed>|null $cached */
-function optimizer_change(string $root, string $action, bool $confirmed, ?array $cached): string
+/**
+ * @param array<string, mixed> $configuration
+ * @param array<string, mixed>|null $cached
+ * @return array<string, mixed>
+ */
+function optimizer_change_values(string $action, array $configuration, ?array $cached): array
 {
-    if (!$confirmed) {
-        throw new JobError('optimizer_confirmation', t('تأیید مدیر برای تغییر تنظیمات لازم است.'), 422);
+    if ($action === 'default') {
+        return [];
     }
-    $generation = request_string($_POST, 'generation');
     if ($action === 'rollback') {
-        OptimizerConfig::rollback($root, $generation, request_string($_POST, 'version'));
-    } elseif ($action === 'default') {
-        OptimizerConfig::apply($root, $generation, [], 'default');
-    } elseif ($action === 'apply_profile') {
+        $target = request_string($_POST, 'version');
+        foreach ($configuration['history'] as $version) {
+            if ($version['id'] === $target) {
+                return $version['values'];
+            }
+        }
+        throw new JobError('optimizer_config', t('مقادیر عملکردی یا نسخهٔ تنظیمات معتبر نیستند.'), 422);
+    }
+    if ($action === 'apply_profile') {
         $profiles = require __DIR__ . '/config.profiles.php';
         $name = request_string($_POST, 'profile');
         if (!isset($profiles[$name])) {
             throw new JobError('optimizer_profile', t('پروفایل انتخاب‌شده وجود ندارد.'), 422);
         }
-        OptimizerConfig::apply($root, $generation, $profiles[$name], 'profile');
-    } else {
-        if (!is_string($cached['id'] ?? null) || !hash_equals($cached['id'], request_string($_POST, 'proposal'))
-            || !is_array($cached['analysis']['custom'] ?? null) || $cached['analysis']['custom'] === []) {
-            throw new JobError('optimizer_proposal', t('پیشنهاد منقضی یا نامعتبر است. تحلیل را دوباره اجرا کنید.'), 409);
+        return $profiles[$name];
+    }
+    if ($action !== 'apply' || !is_string($cached['id'] ?? null)
+        || !hash_equals($cached['id'], request_string($_POST, 'proposal'))
+        || !is_array($cached['analysis']['custom'] ?? null) || $cached['analysis']['custom'] === []) {
+        throw new JobError('optimizer_proposal', t('پیشنهاد منقضی یا نامعتبر است. تحلیل را دوباره اجرا کنید.'), 409);
+    }
+    return array_replace($configuration['runtime_values'], $cached['analysis']['custom']);
+}
+
+/** @param array<string, mixed> $configuration @param array<string, mixed>|null $cached */
+function optimizer_review(string $action, array $configuration, ?array $cached, string $csrf): array
+{
+    if (!$configuration['enabled']) {
+        throw new JobError('optimizer_config_disabled', t('تغییر تنظیمات از پنل در تنظیمات خصوصی غیرفعال است.'), 403);
+    }
+    $generation = request_string($_POST, 'generation');
+    if (!hash_equals($configuration['generation'], $generation)) {
+        throw new JobError('optimizer_stale', t('تنظیمات در درخواست دیگری تغییر کرده‌اند. صفحه را تازه‌سازی کنید.'), 409);
+    }
+    $values = optimizer_change_values($action, $configuration, $cached);
+    $effective = OptimizerConfig::proposedEffective($values);
+    $rows = [];
+    foreach ($effective as $name => $value) {
+        $current = $configuration['effective'][$name] ?? null;
+        $rows[] = ['name' => $name, 'current' => $current, 'proposed' => $value, 'changed' => $current !== $value,
+            'manual' => in_array($name, $configuration['manual_keys'], true)];
+    }
+    $subject = [$action, $generation, request_string($_POST, 'version'), request_string($_POST, 'profile'),
+        request_string($_POST, 'proposal'), $rows];
+    return ['rows' => $rows, 'review' => hash_hmac('sha256', serialize($subject), $csrf)];
+}
+
+/** @param array<string, mixed> $configuration @param array<string, mixed>|null $cached */
+function optimizer_change(string $root, string $action, bool $confirmed, array $configuration, ?array $cached, string $csrf): string
+{
+    if (!$confirmed) {
+        throw new JobError('optimizer_confirmation', t('تأیید مدیر برای تغییر تنظیمات لازم است.'), 422);
+    }
+    $generation = request_string($_POST, 'generation');
+    if (request_string($_POST, 'review_required') === 'yes' || request_string($_POST, 'review') !== '') {
+        $review = optimizer_review($action, $configuration, $cached, $csrf);
+        if (!hash_equals($review['review'], request_string($_POST, 'review'))) {
+            throw new JobError('optimizer_review', t('optimizer.reviewMissing'), 409);
         }
-        $view = OptimizerConfig::view($root);
-        $values = array_replace($view['runtime_values'], $cached['analysis']['custom']);
-        OptimizerConfig::apply($root, $generation, $values, 'recommendation');
+    }
+    if ($action === 'rollback') {
+        OptimizerConfig::rollback($root, $generation, request_string($_POST, 'version'));
+    } else {
+        $values = optimizer_change_values($action, $configuration, $cached);
+        $reason = match ($action) {
+            'apply_profile' => 'profile',
+            'default' => 'default',
+            default => 'recommendation',
+        };
+        OptimizerConfig::apply($root, $generation, $values, $reason);
     }
     return 'configuration';
 }

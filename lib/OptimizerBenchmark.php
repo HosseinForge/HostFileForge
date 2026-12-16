@@ -54,7 +54,7 @@ final class OptimizerBenchmark
             $id = bin2hex(random_bytes(16));
             $run = [
                 'schema_version' => 1, 'id' => $id, 'state' => 'running', 'mode' => $mode,
-                'started_at' => time(), 'finished_at' => null, 'duration_seconds' => null,
+                'started_at' => time(), 'finished_at' => null, 'duration_seconds' => null, 'phase' => 'cpu',
                 'limits' => $limits, 'traffic_bytes' => 0, 'http_header_bytes' => 0, 'http_request_bytes' => 0,
                 'network_payload_bytes' => 0, 'disk_peak_bytes' => 0, 'disk_written_bytes' => 0,
                 'disk' => [], 'disk_summary' => [], 'disk_coverage' => ['requested' => $limits['disk_bytes'] > 0,
@@ -102,8 +102,9 @@ final class OptimizerBenchmark
             $fixtureCreated = false;
             try {
                 $run['cpu'] = $this->cpu($mode, $stop);
-                $this->save($run);
                 if (!$stop() && $limits['disk_bytes'] > 0) {
+                    $run['phase'] = 'disk';
+                    $this->save($run);
                     StorageInitializer::inspectDirectory(dirname($directory));
                     if (!@mkdir($directory, 0700)) {
                         throw new JobError('benchmark_storage', 'فضای موقت آزمون قابل ایجاد نیست.', 503);
@@ -118,6 +119,8 @@ final class OptimizerBenchmark
                     $this->save($run);
                 }
                 if (!$stop() && $urls !== []) {
+                    $run['phase'] = 'network';
+                    $this->save($run);
                     $this->network($run, $client, $urls, $deadline, $stop);
                 }
             } catch (Throwable $failure) {
@@ -172,6 +175,22 @@ final class OptimizerBenchmark
         } finally {
             LockManager::release($guard);
         }
+    }
+
+    public function progress(): array
+    {
+        $run = $this->status();
+        $running = ($run['state'] ?? null) === 'running';
+        $started = $run['started_at'] ?? null;
+        return [
+            'state' => $run['state'] ?? 'idle', 'id' => $run['id'] ?? null,
+            'phase' => $running ? ($run['phase'] ?? null) : null,
+            'elapsed' => $running && is_int($started) ? max(0, time() - $started) : ($run['duration_seconds'] ?? null),
+            'traffic' => $run['traffic_bytes'] ?? null, 'written' => $run['disk_written_bytes'] ?? null,
+            'completed' => $run['disk_coverage']['completed_samples'] ?? null,
+            'planned' => $run['disk_coverage']['planned_samples'] ?? null,
+            'cancelling' => $running && isset($run['id']) && $this->cancelRequested($run['id']),
+        ];
     }
 
     public function cancel(?string $expectedId = null): array

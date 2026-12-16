@@ -105,6 +105,24 @@ final class MediaFiles
             'name_hint' => $episode === [] ? null : ['season' => (int)$episode[1], 'episode' => (int)$episode[2]]];
     }
 
+    /** @return array{paths: list<string>, partial: bool} */
+    public static function relatedSubtitles(string $path): array
+    {
+        self::regular($path);
+        require_once dirname(__DIR__) . '/downloadFileManager/lib/Browse.php';
+        $name = pathinfo(basename($path), PATHINFO_FILENAME);
+        $listing = FileManagerBrowse::page(getParentRelativePath($path),
+            FileManagerBrowse::options(['q' => $name, 'type' => 'subtitle', 'limit' => '25']));
+        $paths = [];
+        foreach ($listing['items'] as $item) {
+            $stem = pathinfo($item['name'], PATHINFO_FILENAME);
+            if ($item['relative'] !== $path && ($stem === $name || str_starts_with($stem, $name . '.'))) {
+                $paths[] = $item['relative'];
+            }
+        }
+        return ['paths' => $paths, 'partial' => $listing['truncated'] || $listing['pages'] > 1];
+    }
+
     private static function related(string $path, array $entry): array
     {
         $progress = new ProgressManager();

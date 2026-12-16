@@ -105,6 +105,12 @@ final class OptimizerConfig
         ];
     }
 
+    /** @param array<string, mixed> $values @return array<string, mixed> */
+    public static function proposedEffective(array $values): array
+    {
+        return array_replace(self::performance(FILMBAZ_BASE), self::overlay($values, FILMBAZ_BASE));
+    }
+
     /** @param array<string, mixed> $values */
     public static function apply(string $root, string $expected, array $values, string $reason): void
     {

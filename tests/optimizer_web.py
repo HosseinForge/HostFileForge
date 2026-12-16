@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import browser
@@ -41,6 +42,36 @@ class OptimizerWeb(unittest.TestCase):
         source = 'require "bootstrap.php"; ' + code
         return subprocess.run([transfer.PHP, '-r', source, *args], cwd=transfer.ROOT, env=self.h.env,
                               capture_output=True, timeout=30, check=check)
+
+    def test_configuration_review_and_revision_guard(self):
+        session, _, csrf = self.signed_in()
+        initial = self.report(session)['configuration']
+        generation = self.field(self.page(session)[0], 'generation')
+        fields = {'generation': generation, 'profile': 'low-resource', 'review_required': 'yes'}
+
+        def post(status, **values):
+            body = urllib.parse.urlencode(dict(fields, csrf=csrf, **values)).encode()
+            request = urllib.request.Request(self.url + 'optimizer.php', body, {'X-FilmBaz-JSON': '1'})
+            try:
+                response = session.open(request, timeout=30)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                self.assertEqual(response.status, status)
+                return json.load(response)
+
+        review = post(200, action='preview_configuration', operation='apply_profile')
+        self.assertTrue(any(row['changed'] for row in review['rows']))
+        self.assertTrue(any(row['name'] == 'chunk_bytes' and row['manual'] and not row['changed'] for row in review['rows']))
+        post(409, action='apply_profile', confirmed='yes')
+        post(200, action='apply_profile', confirmed='yes', review=review['review'])
+        applied = self.report(session)['configuration']
+        self.assertNotEqual(applied['revision'], initial['revision'])
+        post(409, action='apply_profile', confirmed='yes', review=review['review'])
+        fields.update(generation=self.field(self.page(session)[0], 'generation'), version=applied['history'][1]['id'])
+        rollback = post(200, action='preview_configuration', operation='rollback')
+        post(200, action='rollback', confirmed='yes', review=rollback['review'])
+        self.assertEqual(self.report(session)['configuration']['effective'], initial['effective'])
 
     def test_release_smoke(self):
         storage = self.h.path / 'uninitialized'

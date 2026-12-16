@@ -34,3 +34,12 @@ Use `python tests/application_shell.py` for the PHP dashboard and route checks. 
 With the prototype server running, use `node tests/mission02_browser.cjs http://127.0.0.1:8765/tests/design-system/ "<Chromium executable>" "<private output directory>" - smoke` for the static reference.
 
 Use `--transfers-only Shell.test_browser` for touch transfer, operation and Trash workflows with the same Chromium arguments. Use `--transfer-metrics Shell.test_browser` to capture browser and PHP measurements from the same bounded history fixture before and after a change. The optional Gecko check can use the installed Firefox with an isolated WebDriver profile.
+
+## Media and hosting tools
+
+- The Media Library uses the File Manager’s folder and page validation and the shared media bookmarks. Its selection and tools remain visible beside results on wide layouts. A native folder picker loads one page of validated entries on demand. Preview controls load media explicitly. Rename approval is cleared when selection or rules change. Persistent media results link back to the same job in Operations Center.
+- The Optimizer shows the selected mode and effective upper budgets before starting. The measurement view uses saved sample quality and coverage. Profile comparisons label modeled and observed throughput in separate rows. A configuration review uses the effective server values for a specific generation and displays the protected manual parameters. Apply and rollback both return through that review.
+- Diagnostics groups the real report by runtime, filesystem, storage, HTTP and security, Worker and archives. Status counts and labels use the report’s own statuses. An active probe requires a dedicated POST. Web downloads of the current snapshot preserve its mode and do not re-run the probe.
+- The media and hosting pages share the semantic roles in `assets/css/tool-workspace.css`. Label technical units and isolate identifiers. Place wide tables inside keyboard-accessible scroll regions and keep mobile confirmation controls reachable.
+
+Run `python tests/application_shell.py --chrome "<Chromium executable>" --axe "<reviewed axe bundle>" --tools-only Shell.test_browser` for two real PHP touch workflows with local fixtures. Use `--tool-metrics` for loopback PHP peaks and browser timings on the same initial states. The touch test checks writes and contents independently after the browser finishes.
