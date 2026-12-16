@@ -42,6 +42,8 @@ async function measure(ui) {
 
 async function workflows(ui,fixture) {
     const {call,evaluate,navigate,viewport,language,preference,capture,checkLayout,axe,eventually,key,report,base} = ui;
+    await call('Browser.grantPermissions',{origin:base.origin,permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
+    await call('Emulation.setFocusEmulationEnabled',{enabled:true});
     const results = {mobile:[],desktop:[],interaction:[]};
     const exists = selector => evaluate('Boolean(document.querySelector(' + JSON.stringify(selector) + '))');
     const quote = JSON.stringify;
@@ -215,6 +217,7 @@ async function workflows(ui,fixture) {
         assert.ok(await evaluate('document.querySelector(".result-link").pathname.includes(' + quote('/' + target + '/') + ')'));
         await tap('#download-links button');
         await eventually(() => evaluate(`document.querySelector('#statusText').textContent === FilmBaz.t("لینک کپی شد.")`),'Published link copied');
+        assert.equal(await evaluate('navigator.clipboard.readText()'),await evaluate('document.querySelector(".result-link").href'));
         await axe('transfers-download-' + width);
         await capture('download-complete-' + width);
 

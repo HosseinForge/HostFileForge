@@ -35,15 +35,48 @@ const TransferConsole = (() => {
         return url.origin === location.origin ? url : null;
     }
 
-    async function copy(raw,notice) {
-        const url = publicUrl(raw);
-        if (!url) return;
+    function fallbackCopy(value) {
+        const focus = document.activeElement;
+        const field = element('textarea','',document.body);
+        field.className = 'transfer-clipboard-input';
+        field.value = value;
+        field.readOnly = true;
         try {
-            await navigator.clipboard.writeText(url.href);
-            text(notice,FilmBaz.t("لینک کپی شد."));
+            field.select();
+            return document.execCommand('copy');
         } catch {
-            text(notice,FilmBaz.t("کپی به حافظهٔ موقت انجام نشد."));
+            return false;
+        } finally {
+            field.remove();
+            focus?.focus({preventScroll:true});
         }
+    }
+
+    async function copy(raw,notice,verify = null) {
+        const target = Promise.resolve(verify ? verify() : raw).then(value => {
+            const url = publicUrl(value);
+            if (!url) throw new Error(FilmBaz.t("transfer.publicationMissing"));
+            return url.href;
+        });
+        try {
+            if (verify && typeof ClipboardItem === 'function' && navigator.clipboard?.write) {
+                // Begin writing while the click still grants access. The data
+                // promise resolves only after the server confirms the link.
+                const blob = target.then(value => new Blob([value],{type:'text/plain'}));
+                blob.catch(() => {});
+                await navigator.clipboard.write([new ClipboardItem({'text/plain':blob})]);
+            } else {
+                await navigator.clipboard.writeText(await target);
+            }
+        } catch (failure) {
+            try {
+                if (!fallbackCopy(await target)) throw new Error(FilmBaz.t("کپی به حافظهٔ موقت انجام نشد."));
+            } catch (error) {
+                if (error.name !== 'AbortError') text(notice,error.message || FilmBaz.t("کپی به حافظهٔ موقت انجام نشد."));
+                return;
+            }
+        }
+        text(notice,FilmBaz.t("لینک کپی شد."));
     }
 
     function confirm({title,message,action,subject = ''}) {

@@ -111,6 +111,10 @@ html:has(.transfer-console) { scrollbar-gutter: stable; }
 .transfer-switcher > a { display: inline-flex; align-items: center; gap: .4rem; min-block-size: var(--control); }
 .transfer-switcher [aria-current=location] { background: var(--accent-soft); border-color: var(--accent); font-weight: 650; }
 .transfer-visually-hidden { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.transfer-clipboard-input {
+    position: fixed; inset-block-start: 0; inset-inline-start: 0; inline-size: 1px; block-size: 1px;
+    opacity: 0; padding: 0; pointer-events: none;
+}
 .transfer-console #transfer-confirm .transfer-location { background: var(--surface-subtle); padding: .5rem; border-radius: var(--radius-small); }
 .transfer-downloads #downloadForm .btn-row > button { flex: 0 1 auto; }
 .hff-page .hff-legacy .transfer-downloads :is(button,input,select) { font-family: inherit; }

@@ -231,17 +231,18 @@ function render(job) {
             link.setAttribute('href',job.file_url);
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
-            TransferConsole.button(FilmBaz.t("کپی لینک"),links,async () => {
+            TransferConsole.button(FilmBaz.t("کپی لینک"),links,() => {
                 const version = generation;
                 const order = ++sequence;
-                try {
+                TransferConsole.copy(null,sts,async () => {
                     const latest = await api('progress',{uid:job.uid},'GET');
-                    if (version !== generation) return;
+                    if (version !== generation) throw new DOMException('Selection changed','AbortError');
                     if (!validJob(latest) || latest.uid !== job.uid) throw new Error(FilmBaz.t("پاسخ وضعیت دانلود معتبر نیست."));
-                    if (!accept(latest,version,order,true)) return;
-                    if (!latest.file_url) throw new Error(latest.msg);
-                    await TransferConsole.copy(latest.file_url,sts);
-                } catch (failure) { if (version === generation) message(failure.message); }
+                    if (!accept(latest,version,order,true) && jobs.get(job.uid)?.file_url !== latest.file_url) {
+                        throw new DOMException('Status changed','AbortError');
+                    }
+                    return latest.file_url;
+                });
             });
         }
     }

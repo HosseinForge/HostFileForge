@@ -167,15 +167,12 @@
             const folder = element('a',FilmBaz.t("transfer.openDestination"),actions);
             folder.href = 'downloadFileManager.php?' + new URLSearchParams({path:destination(entry).split('/').slice(0,-1).join('/')});
             folder.className = 'transfer-button';
-            controlButton("کپی لینک",'copy',async () => {
-                try {
-                    const latest = await request(entry.job.id);
-                    entry.job = latest;
-                    render();
-                    if (!latest.url) throw new Error(FilmBaz.t("transfer.publicationMissing"));
-                    await TransferConsole.copy(latest.url,ui('upload-notice'));
-                } catch (error) { text(ui('upload-notice'),error.message); }
-            });
+            controlButton("کپی لینک",'copy',() => TransferConsole.copy(null,ui('upload-notice'),async () => {
+                const latest = await request(entry.job.id);
+                entry.job = latest;
+                render();
+                return latest.url;
+            }));
         }
         if (!entry.active && !entry.job) {
             const label = element('label', FilmBaz.t("نام مقصد "), actions);
