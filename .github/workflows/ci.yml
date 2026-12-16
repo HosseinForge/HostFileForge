@@ -66,6 +66,7 @@ jobs:
           python tests/file_operations_persistent.py DurableOperations.test_downloader_reservations_aliases_and_destination_conflict DurableOperations.test_source_disappearing_and_mutated_directory
           python tests/uploads.py --baseline-root .ci-baseline UploadTests.test_shared_reservations_and_destination_race UploadTests.test_upgrade_preserves_prior_operations_and_partial
           python tests/media_library.py --baseline-root .ci-baseline MediaLibraryTest.test_batch_rename_and_undo MediaLibraryTest.test_extract_recovers_after_directory_publication MediaLibraryTest.test_upgrade_preserves_prior_upload_and_jobs
+          python tests/file_manager.py Web.test_package_smoke_completed_history_and_reuse
       - name: ZIP runtime
         run: |
           python tests/media_library.py MediaLibraryTest.test_archive_total_integer_boundaries MediaLibraryTest.test_archive_limits_are_configured_and_checked MediaLibraryTest.test_zip_roundtrip_and_limits

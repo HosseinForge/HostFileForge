@@ -359,8 +359,15 @@ class Web(unittest.TestCase):
         self.assertEqual(now['integrity']['source_sha256'], 'verified')
         self.assertEqual(transfer.digest(self.h.downloads / 'archive/now.mkv'), expected)
         self.assertEqual(action('download', 'reuse', url=self.h.origin + '/media.mkv', file_name='published.mkv', sha256=expected)['status'], 'queued')
-        self.assertEqual(self.post(client, csrf, 'delete', 'archive/now.mkv')[0], 200)
+        status, trash = self.post(client, csrf, 'delete', 'archive/now.mkv')
+        self.assertEqual(status, 202)
+        self.assertEqual(trash['status'], 'queued')
+        self.assertTrue(current()['publication_available'])
+        subprocess.run([transfer.PHP, str(transfer.ROOT / 'worker.php'), '--file-operations-only',
+                        '--operation=' + trash['operation_id'], '--steps=12', '--budget=35'],
+                       cwd=transfer.ROOT, env=self.h.env, capture_output=True, timeout=120, check=True)
         self.assertFalse(current()['publication_available'])
+        self.assertFalse((self.h.downloads / 'archive' / 'now.mkv').exists())
         self.assertEqual(current()['integrity']['source_sha256'], 'verified')
         self.assertEqual(original.read_bytes(), b'already exists')
 
