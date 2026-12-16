@@ -48,6 +48,7 @@ img, svg { display: block; }
 .panel-foot { padding: .65rem var(--space-4); border-block-start: 1px solid var(--border); }
 .pill { display: inline-flex; width: fit-content; align-items: center; gap: .35rem; padding: .2rem .55rem; border-radius: 2rem; background: var(--accent-soft); color: var(--accent); font-size: .78rem; font-weight: 650; }
 .pill::before { content: ''; inline-size: .38rem; block-size: .38rem; background: currentColor; border-radius: 50%; flex: none; }
+.data-table .pill { overflow-wrap: normal; }
 .pill.success, .notice.success { color: var(--success); background: var(--success-soft); }
 .pill.warning, .notice.warning { color: var(--warning); background: var(--warning-soft); }
 .pill.danger, .notice.danger { color: var(--danger); background: var(--danger-soft); }
@@ -171,7 +172,12 @@ dialog::backdrop { background: #081423a6; }
 }
 @media (max-width: 42rem) {
   .topbar { align-items: start; justify-content: start; }
-  .topbar > .group:last-child { flex-basis: 100%; }
+  .topbar > .group:last-child { flex-basis: 100%; gap: .35rem; }
+  .topbar .control { padding-inline: .35rem; }
+  .active-jobs { min-inline-size: var(--control); gap: .2rem; padding-inline: .35rem; }
+  .active-jobs-label { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+  .data-table :is(td, th):last-child { inline-size: 54%; }
+  .data-table .pill { padding-inline: .4rem; }
   .file-table :is(.size, .modified) { display: none; }
   .table-meta-mobile { display: block; margin-inline-start: 1.65rem; font-size: .75rem; color: var(--muted); }
   .file-table :is(td, th) { padding-inline: .3rem; }

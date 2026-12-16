@@ -155,8 +155,8 @@ function render(focusHeading = false) {
                 attributes: 'aria-controls="site-rail" aria-expanded="' + mobileOpen + '"'}) + brand() +
             '<div class="top-context">' + icon('activity') + '<span>' + t('Operations workspace', 'فضای عملیات') +
             '</span></div></div><div class="group">' + controls() +
-            '<a class="button" href="#operations">' + icon('queue') + '<span>' +
-            t('Active operations', 'عملیات فعال') + ' · ' + integer(queued ? 2 : 1) + '</span></a>' +
+            '<a class="button active-jobs" href="#operations">' + icon('queue') + '<span class="active-jobs-label">' +
+            t('Active operations', 'عملیات فعال') + '</span><span>' + integer(queued ? 2 : 1) + '</span></a>' +
             button('notifications', t('Notifications', 'اعلان‌ها'), {class: 'icon-button', icon: 'activity', iconOnly: true}) +
             '</div></header><main class="content" id="content" tabindex="-1">' + views[page]() +
             '</main><footer class="footer group spread"><span>' + t('Design prototype · Synthetic data', 'نمونهٔ طراحی · داده‌های مصنوعی') +
@@ -450,6 +450,7 @@ function dialogContent(titleText, body) {
 }
 
 function openDialog(titleText, body) {
+    announcement.textContent = '';
     focusedBeforeDialog = document.activeElement;
     dialogContent(titleText, body);
     modal.showModal();
@@ -701,7 +702,10 @@ document.addEventListener('change', event => {
     const el = event.target;
     if (Object.hasOwn(preferences.keys, el.id)) {
         preferences.apply(el.id, el.value);
-        if (el.id === 'locale') withFocus('#locale', render);
+        if (el.id === 'locale') {
+            announcement.textContent = '';
+            withFocus('#locale', render);
+        }
     } else if (el.id === 'file-filter') {
         filter = el.value;
         pageNumber = 0;

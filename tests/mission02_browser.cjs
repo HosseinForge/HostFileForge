@@ -113,7 +113,7 @@ async function run() {
             'diagnostics', 'settings', 'transfer', 'inventory', 'recovery', 'directions', 'components'];
         const variants = mode === 'interactions' ? [] : mode === 'smoke' ? [['en', 'light', 'comfortable'], ['fa', 'dark', 'comfortable']] :
             [['en', 'light', 'comfortable'], ['fa', 'light', 'comfortable'], ['en', 'dark', 'compact'], ['fa', 'dark', 'compact']];
-        const testedWidths = mode === 'smoke' ? [320, 390, 1440] : widths;
+        const testedWidths = mode === 'smoke' ? [320, 390, 1440] : mode === 'mobile' ? [320, 390] : widths;
         for (const [locale, theme, density] of variants) {
             await evaluate('hffPreferences.apply("locale",' + JSON.stringify(locale) + ');hffPreferences.apply("theme",' +
                 JSON.stringify(theme) + ');hffPreferences.apply("density",' + JSON.stringify(density) + ')');
@@ -128,8 +128,9 @@ async function run() {
                         '(r.right>innerWidth+2||r.left< -2)&& !e.closest(".sr-only,.scroll-x")}).slice(0,6).map(e=>[e.tagName,e.className]),' +
                         'title:document.querySelector("main h1, main h2")?.textContent})');
                     report.layouts.push({name, ...layout});
-                    const screenshot = mode === 'smoke' ? page === 'files' : (page === 'files' || (width === 390 || width === 1440) &&
-                        (theme === 'light' || ['transfer', 'inventory', 'recovery', 'diagnostics'].includes(page)));
+                    const screenshot = mode === 'smoke' ? page === 'files' : mode === 'mobile' ?
+                        ['files', 'diagnostics', 'components'].includes(page) : (page === 'files' || (width === 390 || width === 1440) &&
+                            (theme === 'light' || ['transfer', 'inventory', 'recovery', 'diagnostics'].includes(page)));
                     if (screenshot) await capture(name);
                     if (mode !== 'smoke' && (width === 390 || width === 1440) && ['login', 'files', 'transfer', 'inventory', 'recovery', 'diagnostics'].includes(page)) await axe(name);
                 }
