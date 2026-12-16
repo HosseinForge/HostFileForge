@@ -58,7 +58,7 @@ try {
             'reserved'=>$reserved ? true : null, 'link'=>$folder ? null : build_file_url(getParentRelativePath($relative),basename($relative))]);
     }
     $options = FileManagerBrowse::options($view === 'picker' ? ['type'=>'folder','limit'=>'50','page'=>$_GET['page'] ?? '1'] : $_GET);
-    $listing = FileManagerBrowse::page($currentPath, $options);
+    $listing = FileManagerBrowse::page($currentPath, $options, $view === 'picker' ? '' : $csrf);
     if ($view === 'picker') {
         json_response(['path'=>$currentPath,'page'=>$listing['page'],'pages'=>$listing['pages'],'truncated'=>$listing['truncated'],
             'folders'=>array_map(static fn(array $item): array => ['name'=>$item['name'],'path'=>$item['relative']], $listing['items'])]);

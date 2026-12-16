@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 final class FileManagerBrowse
 {
+    private const SCAN_LIMIT = 12000;
+    private const MAX_CURSOR_OFFSET = 200000;
     private const SIZE = [25, 50, 100, 200];
     private const TYPES = [
         'video' => ['mkv','mp4','m4v','avi','mov','wmv','webm','mpg','mpeg','ts','m2ts'],
@@ -13,7 +15,7 @@ final class FileManagerBrowse
     public static function options(array $query): array
     {
         $options = [];
-        foreach (['q','match','scope','type','ext','min','max','after','before','sort','order','limit','page'] as $name) {
+        foreach (['q','match','scope','type','ext','min','max','after','before','sort','order','limit','page','scan'] as $name) {
             if (isset($query[$name]) && (!is_string($query[$name]) || strlen($query[$name]) > 200 || preg_match('//u', $query[$name]) !== 1)) {
                 throw new JobError('fm_query', 'گزینهٔ مشاهده معتبر نیست.', 400);
             }
@@ -53,10 +55,29 @@ final class FileManagerBrowse
         return $options;
     }
 
-    public static function page(string $path, array $options): array
+    public static function page(string $path, array $options, string $cursorKey = ''): array
     {
         $start = hrtime(true);
         $root = managerEntry($path);
+        $cursor = $options['scan'] ?? '';
+        $offset = 0;
+        $expectedPrefix = '';
+        if ($cursor !== '') {
+            if ($cursorKey === '' || $options['scope'] !== 'folder'
+                || preg_match('/\A([1-9][0-9]{0,5})\.([a-f0-9]{64})\.([a-f0-9]{64})\z/D', $cursor, $parts) !== 1) {
+                throw self::staleScan();
+            }
+            $offset = (int)$parts[1];
+            $expectedPrefix = $parts[2];
+            if ($offset > self::MAX_CURSOR_OFFSET
+                || !hash_equals(self::cursor($path, $root, $options, $offset, $expectedPrefix, $cursorKey), $cursor)) {
+                throw self::staleScan();
+            }
+        }
+        // A cursor authenticates the enumerated prefix for this directory and filter.
+        // Rechecking it also catches reordered entries within a filesystem timestamp tick.
+        $prefix = $cursorKey !== '' && $options['scope'] === 'folder' ? hash_init('sha256') : null;
+        $skipped = 0;
         $stack = [[$path, 0]];
         $visited = $directories = 0;
         $limits = [];
@@ -99,12 +120,25 @@ final class FileManagerBrowse
                     if ($name === '.' || $name === '..') {
                         continue;
                     }
-                    if ($visited >= 12000 || count($rows) >= 12000 || hrtime(true) - $start >= 5e9) {
+                    if ($skipped < $offset) {
+                        if ($prefix === null || hrtime(true) - $start >= 5e9) {
+                            throw self::staleScan();
+                        }
+                        hash_update($prefix, $name . "\0");
+                        if (++$skipped === $offset && !hash_equals($expectedPrefix, hash_final(hash_copy($prefix)))) {
+                            throw self::staleScan();
+                        }
+                        continue;
+                    }
+                    if ($visited >= self::SCAN_LIMIT || hrtime(true) - $start >= 5e9) {
                         $limits['budget'] = true;
                         $outOfBudget = true;
                         break;
                     }
                     $visited++;
+                    if ($prefix !== null) {
+                        hash_update($prefix, $name . "\0");
+                    }
                     $relative = $folder === '' ? $name : $folder . '/' . $name;
                     if (strlen($relative) > 1000 || !valid_component($name)) {
                         continue;
@@ -147,19 +181,23 @@ final class FileManagerBrowse
                         continue;
                     }
                     $rows[] = ['name'=>$name, 'relative'=>$relative, 'is_dir'=>$dir, 'extension'=>$ext,
-                        'size'=>$dir ? 0 : $stat['size'], 'mtime'=>$stat['mtime'], 'identity'=>FileManagerState::identity($stat)];
+                        'size'=>$dir ? 0 : $stat['size'], 'mtime'=>$stat['mtime'],
+                        'dev'=>$stat['dev'], 'ino'=>$stat['ino'], 'entry_size'=>$stat['size']];
                 }
             } finally {
                 closedir($handle);
             }
             $afterScan = FileManagerState::stat($full);
             if (!managerCanonical($full) || !FileManagerState::matches($afterScan, FileManagerState::identity($entry))
-                || $afterScan['mtime'] !== $entry['mtime']) {
+                || self::directoryStamp($afterScan) !== self::directoryStamp($entry)) {
                 $limits['changed'] = true;
             }
             if ($outOfBudget) {
                 break;
             }
+        }
+        if ($skipped !== $offset || ($offset > 0 && isset($limits['changed']))) {
+            throw self::staleScan();
         }
         $sortColumn = $options['sort'];
         $direction = $options['order'] === 'desc' ? -1 : 1;
@@ -174,8 +212,41 @@ final class FileManagerBrowse
         $total = count($rows);
         $pages = max(1, (int)ceil($total / $options['limit']));
         $page = min($pages, $options['page']);
-        return ['items'=>array_slice($rows, ($page - 1) * $options['limit'], $options['limit']), 'page'=>$page,
+        $items = array_slice($rows, ($page - 1) * $options['limit'], $options['limit']);
+        foreach ($items as &$item) {
+            $item['identity'] = FileManagerState::identity([
+                'dev'=>$item['dev'], 'ino'=>$item['ino'], 'mode'=>$item['is_dir'] ? 0040000 : 0100000,
+                'size'=>$item['entry_size'], 'mtime'=>$item['mtime'],
+            ]);
+            unset($item['dev'], $item['ino'], $item['entry_size']);
+        }
+        unset($item);
+        $result = ['items'=>$items, 'page'=>$page,
             'pages'=>$pages, 'total'=>$total, 'visited'=>$visited, 'truncated'=>$limits !== [], 'limits'=>array_keys($limits)];
+        if ($prefix !== null && ($offset > 0 || $outOfBudget)) {
+            $examined = $offset + $visited;
+            $result['scan_offset'] = $offset;
+            $result['scan_next'] = $outOfBudget && $visited > 0 && !isset($limits['changed']) && $examined <= self::MAX_CURSOR_OFFSET
+                ? self::cursor($path, $root, $options, $examined, hash_final($prefix), $cursorKey) : null;
+        }
+        return $result;
+    }
+
+    private static function cursor(string $path, array $entry, array $options, int $offset, string $prefix, string $key): string
+    {
+        $filter = array_diff_key($options, array_fill_keys(['sort', 'order', 'page', 'limit', 'scan'], true));
+        $body = $offset . '.' . $prefix;
+        return $body . '.' . hash_hmac('sha256', serialize([$path, self::directoryStamp($entry), $filter, $body]), $key);
+    }
+
+    private static function directoryStamp(array $entry): array
+    {
+        return [...FileManagerState::identity($entry), $entry['ctime']];
+    }
+
+    private static function staleScan(): JobError
+    {
+        return new JobError('fm_scan_stale', t('fm.scanStale'), 409);
     }
 
     private static function matches(array $options, string $suffix, string $ext, bool $dir, array $stat, int|false|null $after, int|false|null $before): bool

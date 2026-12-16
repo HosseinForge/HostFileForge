@@ -4,6 +4,11 @@ declare(strict_types=1);
 return [
     'fm.selectionTotal' => '{total} selected · {offPage} on other pages · {bytes} file bytes',
     'fm.selectionMax' => 'Selection limit is {count} items.',
+    'fm.scanWindow' => 'Sorting applies within this scan segment.',
+    'fm.scanExamined' => 'directory entries examined so far.',
+    'fm.scanContinue' => 'Scan the next segment',
+    'fm.scanRestart' => 'Restart directory scan',
+    'fm.scanStale' => 'The directory changed or the scan link expired. Return to the first segment and scan again.',
     'fm.selectionScope' => 'Selection stays within this folder and its filters.',
     'fm.selectedIdentityChanged' => 'Some visible files changed. Select those items again if needed.',
     'optimizer.signal.observed_candidate' => 'Possible bottleneck',

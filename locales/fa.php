@@ -4,6 +4,11 @@ declare(strict_types=1);
 return [
     'fm.selectionTotal' => '{total} انتخاب · {offPage} در صفحه‌های دیگر · {bytes} بایت فایل',
     'fm.selectionMax' => 'سقف انتخاب {count} مورد است.',
+    'fm.scanWindow' => 'مرتب‌سازی در محدودهٔ همین بخش از پیمایش است.',
+    'fm.scanExamined' => 'عضو پوشه تا اینجا بررسی شده است.',
+    'fm.scanContinue' => 'پیمایش بخش بعدی',
+    'fm.scanRestart' => 'شروع دوبارهٔ پیمایش پوشه',
+    'fm.scanStale' => 'پوشه تغییر کرده یا پیوند پیمایش منقضی شده است. به بخش نخست برگردید و دوباره پیمایش کنید.',
     'fm.selectionScope' => 'انتخاب به همین پوشه و فیلترهای آن محدود است.',
     'fm.selectedIdentityChanged' => 'برخی فایل‌های این صفحه تغییر کرده‌اند. در صورت نیاز آن‌ها را دوباره انتخاب کنید.',
     'optimizer.signal.observed_candidate' => 'گلوگاه احتمالی',

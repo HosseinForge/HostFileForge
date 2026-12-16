@@ -141,7 +141,14 @@ function renderFileView(array $listing, string $path, array $options, string $cs
     <?php endforeach; ?>
     <?php if ($path !== ''): ?><a class="up-link" href="?<?= e(buildQuery(['path'=>getParentRelativePath($path)])) ?>"><?= th('↑ پوشهٔ والد') ?></a><?php endif; ?>
 </nav>
-<?php if ($listing['truncated']): ?><p class="alert caution"><?= th('نتیجهٔ محدود از') ?> <?= (int)$listing['visited'] ?> <?= th('عضو بررسی‌شده. برای دامنهٔ دقیق‌تر، پوشهٔ نزدیک‌تری انتخاب کنید.') ?></p><?php endif; ?>
+<?php if (isset($listing['scan_offset'])): ?>
+    <div class="alert caution">
+        <p><?= th('fm.scanWindow') ?> <?= e(I18n::number($listing['scan_offset'] + $listing['visited'])) ?> <?= th('fm.scanExamined') ?></p>
+        <?php $scanQuery = ['path'=>$path, 'page'=>1] + array_diff_key($options, ['scan'=>true]); ?>
+        <?php if ($listing['scan_next'] !== null): ?><a href="?<?= e(buildQuery($scanQuery + ['scan'=>$listing['scan_next']])) ?>"><?= th('fm.scanContinue') ?></a><?php endif; ?>
+        <?php if ($listing['scan_offset'] > 0): ?><a href="?<?= e(buildQuery($scanQuery)) ?>"><?= th('fm.scanRestart') ?></a><?php endif; ?>
+    </div>
+<?php elseif ($listing['truncated']): ?><p class="alert caution"><?= th('نتیجهٔ محدود از') ?> <?= (int)$listing['visited'] ?> <?= th('عضو بررسی‌شده. برای دامنهٔ دقیق‌تر، پوشهٔ نزدیک‌تری انتخاب کنید.') ?></p><?php endif; ?>
 <div class="table-shell"><?php renderFileList($listing['items'], $path, $options, $csrf); ?></div>
 <footer class="pager">
     <span><?= e(I18n::number(count($listing['items']))) ?> <?= th('مورد در این صفحه ·') ?> <?= e(I18n::number((int)$listing['total'])) ?> <?= th('نتیجهٔ') ?> <?= $listing['truncated'] ? t('بررسی‌شده') : t('یافت‌شده') ?></span>
