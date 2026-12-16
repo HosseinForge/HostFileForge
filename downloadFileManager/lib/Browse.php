@@ -166,7 +166,7 @@ final class FileManagerBrowse
                         continue;
                     }
                     try {
-                        managerSafeEntry($candidate, $stat, $root['dev']);
+                        managerSafeEntry($candidate, $stat, $root['dev'], listingCandidate: true);
                     } catch (JobError $failure) {
                         continue;
                     }
@@ -181,8 +181,7 @@ final class FileManagerBrowse
                         continue;
                     }
                     $rows[] = ['name'=>$name, 'relative'=>$relative, 'is_dir'=>$dir, 'extension'=>$ext,
-                        'size'=>$dir ? 0 : $stat['size'], 'mtime'=>$stat['mtime'],
-                        'dev'=>$stat['dev'], 'ino'=>$stat['ino'], 'entry_size'=>$stat['size']];
+                        'size'=>$dir ? 0 : $stat['size'], 'mtime'=>$stat['mtime'], 'identity'=>FileManagerState::identity($stat)];
                 }
             } finally {
                 closedir($handle);
@@ -212,15 +211,24 @@ final class FileManagerBrowse
         $total = count($rows);
         $pages = max(1, (int)ceil($total / $options['limit']));
         $page = min($pages, $options['page']);
-        $items = array_slice($rows, ($page - 1) * $options['limit'], $options['limit']);
-        foreach ($items as &$item) {
-            $item['identity'] = FileManagerState::identity([
-                'dev'=>$item['dev'], 'ino'=>$item['ino'], 'mode'=>$item['is_dir'] ? 0040000 : 0100000,
-                'size'=>$item['entry_size'], 'mtime'=>$item['mtime'],
-            ]);
-            unset($item['dev'], $item['ino'], $item['entry_size']);
+        $items = [];
+        foreach (array_slice($rows, ($page - 1) * $options['limit'], $options['limit']) as $row) {
+            $candidate = fullPathFromRelative($row['relative']);
+            $fresh = FileManagerState::stat($candidate);
+            if ($fresh === null || FileManagerState::identity($fresh) !== $row['identity']) {
+                $limits['changed'] = true;
+                continue;
+            }
+            try {
+                managerSafeEntry($candidate, $fresh, $root['dev']);
+                $items[] = $row;
+            } catch (JobError $failure) {
+                $limits['changed'] = true;
+            }
         }
-        unset($item);
+        if ($offset > 0 && isset($limits['changed'])) {
+            throw self::staleScan();
+        }
         $result = ['items'=>$items, 'page'=>$page,
             'pages'=>$pages, 'total'=>$total, 'visited'=>$visited, 'truncated'=>$limits !== [], 'limits'=>array_keys($limits)];
         if ($prefix !== null && ($offset > 0 || $outOfBudget)) {

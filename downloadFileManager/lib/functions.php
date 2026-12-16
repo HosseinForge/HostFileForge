@@ -44,24 +44,27 @@ function managerEntry(string $relative, bool $mayBeMissing = false, bool $allowL
     return $entry;
 }
 
-function managerCanonical(string $path): bool
+function managerCanonical(string $path, bool $checkLink = true): bool
 {
     clearstatcache(true, $path);
     $real = realpath($path);
-    if ($real === false || is_link($path)) {
+    if ($real === false || ($checkLink && is_link($path))) {
         return false;
     }
     $normalized = str_replace('\\', '/', $real);
     return $normalized === $path || FileManagerState::fold($normalized) === FileManagerState::fold($path);
 }
 
-function managerSafeEntry(string $path, array $entry, int $device, bool $directoryOnly = false, bool $allowLinkedLeaf = false): void
+function managerSafeEntry(string $path, array $entry, int $device, bool $directoryOnly = false, bool $allowLinkedLeaf = false,
+    bool $listingCandidate = false): void
 {
     $kind = $entry['mode'] & 0170000;
     if ($device !== $entry['dev'] || $entry['ino'] === 0
         || ($kind !== 0040000 && ($directoryOnly || $kind !== 0100000 || $entry['size'] < 0
             || (!$allowLinkedLeaf && $entry['nlink'] !== 1) || !valid_media_name(basename($path))))
-        || !managerCanonical($path)) {
+        // The listing's regular-file candidates have a fresh lstat mode check above.
+        // Confirm the link status again for every displayed row and every traversed directory.
+        || !managerCanonical($path, !$listingCandidate || $kind !== 0100000)) {
         throw new JobError('fm_protected', 'مسیر دارای فایل داخلی، پیوند، عضو ویژه یا فایل‌سیستم دیگری است.', 409);
     }
 }
