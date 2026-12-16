@@ -147,6 +147,10 @@ final class ApplicationShell
         $paths = [
             'overview' => '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
             'folder' => '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+            'file' => '<path d="M6 3h8l4 4v14H6Z M14 3v5h4M9 12h6m-6 4h6"/>',
+            'plus' => '<path d="M12 5v14M5 12h14"/>',
+            'refresh' => '<path d="M20 5v5h-5m5 0a8 8 0 1 0 .1 5"/>',
+            'dots' => '<circle cx="5" cy="12" r=".8"/><circle cx="12" cy="12" r=".8"/><circle cx="19" cy="12" r=".8"/>',
             'download' => '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
             'upload' => '<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>',
             'queue' => '<path d="M9 6h12M9 12h12M9 18h12M3 6h1m-1 6h1m-1 6h1"/>',

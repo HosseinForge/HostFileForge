@@ -17,7 +17,7 @@ async function eventually(probe, label) {
 }
 
 async function main() {
-    const [, , url, executable, profile, output, axePath, mode] = process.argv;
+    const [, , url, executable, profile, output, axePath, mode, feature] = process.argv;
     const base = new URL(url);
     assert.equal(base.hostname, '127.0.0.1');
     let input = '';
@@ -64,23 +64,26 @@ async function main() {
         }
         async function evaluate(expression) {
             const result = await call('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
-            if (result.exceptionDetails) throw new Error('Browser evaluation failed: ' + result.exceptionDetails.text);
+            if (result.exceptionDetails) throw new Error('Browser evaluation failed: ' +
+                (result.exceptionDetails.exception?.description || result.exceptionDetails.text));
             return result.result.value;
         }
-        async function waitPage(page, selector = '#hff-main') {
+        async function waitPage(page, selector = '#hff-main', previous) {
             const target = new URL(page, base).href;
             await eventually(() => evaluate('document.readyState === "complete" && location.href === ' + JSON.stringify(target) +
-                ' && Boolean(document.querySelector(' + JSON.stringify(selector) + '))'), page);
+                ' && Boolean(document.querySelector(' + JSON.stringify(selector) + '))' +
+                (previous === undefined ? '' : ' && performance.timeOrigin !== ' + previous)), page);
         }
         async function navigate(page, selector = '#hff-main') {
+            const previous = await evaluate('performance.timeOrigin');
             await call('Page.navigate', {url: new URL(page, base).href});
-            await waitPage(page, selector);
+            await waitPage(page, selector, previous);
         }
         async function click(selector) {
             await evaluate('(() => {const e=document.querySelector(' + JSON.stringify(selector) + ');e.focus();e.click();})()');
         }
         async function key(name) {
-            const keyCode = {Escape: 27, Tab: 9, Enter: 13}[name];
+            const keyCode = {Escape:27,Tab:9,Enter:13,F2:113,ArrowDown:40,ArrowUp:38,Home:36,End:35}[name];
             for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', {type, key: name, code: name, windowsVirtualKeyCode: keyCode});
         }
         async function viewport(width, height) {
@@ -89,9 +92,10 @@ async function main() {
         }
         async function language(locale, page) {
             if (await evaluate('document.documentElement.lang') !== locale) {
+                const previous = await evaluate('performance.timeOrigin');
                 await evaluate('document.querySelector(".hff-preferences").open = true');
                 await click('.locale-selector button[value=' + locale + ']');
-                await waitPage(page);
+                await waitPage(page, page === 'login.php' ? '.login-form' : '#hff-main', previous);
                 await eventually(() => evaluate('document.documentElement.lang === ' + JSON.stringify(locale)), 'locale cookie');
             }
             assert.equal(await evaluate('document.dir'), locale === 'fa' ? 'rtl' : 'ltr');
@@ -138,6 +142,25 @@ async function main() {
                 resourceBytes:performance.getEntriesByType('resource').reduce((n,e)=>n+e.encodedBodySize,0)
             })`)});
         }
+        async function fileManager() {
+            report.fileManager = await require('./professional_file_manager_browser.cjs')({
+                call, evaluate, navigate, viewport, language, preference, capture, checkLayout, axe, eventually, key, report,
+            });
+        }
+        async function finish() {
+            report.external = [...external];
+            report.errors = errors;
+            if (output) await fs.writeFile(path.join(output, 'browser-results.json'), JSON.stringify(report, null, 2));
+            const overflow = report.layouts.filter(result => result.scroll > result.client + 2);
+            const violations = report.axe.filter(result => result.violations.length);
+            console.log(JSON.stringify({browser:report.browser, layouts:report.layouts.length, overflow:overflow.slice(0,8),
+                overflowCount:overflow.length, axe:report.axe.length, violations, interactions:report.interactions, performance:report.performance,
+                fileManager:report.fileManager && {...report.fileManager,layout:report.fileManager.layout.length}, external:[...external], errors}));
+            assert.deepEqual([...external],[]);
+            assert.deepEqual(errors,[]);
+            assert.equal(overflow.length,0,'Viewport overflow');
+            assert.equal(violations.length,0,'axe rules on the new pages');
+        }
         async function signIn(password) {
             await evaluate('document.querySelector("#username").value = "admin"; document.querySelector("#password").value = ' +
                 JSON.stringify(password) + ';document.querySelector(".login-form").requestSubmit();');
@@ -163,6 +186,13 @@ async function main() {
         await viewport(1440, 960);
         await call('Page.navigate', {url: new URL('dashboard.php', base).href});
         await waitPage('login.php', '.login-form');
+        if (feature === 'file-manager-only') {
+            await signIn(fixture.password);
+            await waitPage('dashboard.php','.hff-overview');
+            await fileManager();
+            await finish();
+            return;
+        }
         assert.equal(await evaluate('Boolean(document.querySelector("#hff-shell"))'), false);
         assert.equal(await evaluate('document.querySelector("#username").value'), '');
         assert.equal(await evaluate('document.querySelector(".site-brand bdi").textContent'), fixture.brand);
@@ -262,6 +292,7 @@ async function main() {
         assert.equal(await evaluate('document.activeElement.dataset.command'), 'mkdir');
         report.interactions.push('All nine operational URLs, persisted density, mixed names and existing dialog focus');
 
+        if (feature === 'file-manager') await fileManager();
         const widths = mode === 'matrix' ? [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920] : [320, 390, 1440];
         for (const [locale, theme, density] of [['en','light','comfortable'], ['en','dark','compact'], ['fa','light','comfortable'], ['fa','dark','compact']]) {
             await navigate('dashboard.php');
@@ -304,18 +335,7 @@ async function main() {
         await axe('fa-system-login');
         for (const width of [390, 1440]) await measure('login', width);
         report.interactions.push('POST logout with valid CSRF and preserved preferences');
-        report.external = [...external];
-        report.errors = errors;
-        if (output) await fs.writeFile(path.join(output, 'browser-results.json'), JSON.stringify(report, null, 2));
-        const overflow = report.layouts.filter(result => result.scroll > result.client + 2);
-        const violations = report.axe.filter(result => result.violations.length);
-        console.log(JSON.stringify({browser: report.browser, layouts: report.layouts.length, overflow: overflow.slice(0, 8),
-            overflowCount: overflow.length, axe: report.axe.length, violations, interactions: report.interactions,
-            performance: report.performance, external: [...external], errors}));
-        assert.deepEqual([...external], []);
-        assert.deepEqual(errors, []);
-        assert.equal(overflow.length, 0, 'Viewport overflow');
-        assert.equal(violations.length, 0, 'axe rules on the new pages');
+        await finish();
     } finally {
         if (chrome.exitCode === null) {
             const closed = new Promise(resolve => chrome.once('exit', resolve));

@@ -124,7 +124,7 @@ jobs:
           cd "$RUNNER_TEMP"
           curl --proto '=https' --fail --silent --show-error --location --retry 2 \
             --output chromium.zip "https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/linux64/chrome-headless-shell-linux64.zip"
-          printf 'd8f428d4ac9dee30ee6b8e5027fafbf2  chromium.zip\n' | md5sum --check
+          printf '1d9dc38e80e56bf5e2924cb884b0a28323657c10def0a600649c95b48a245fad  chromium.zip\n' | sha256sum --check
           unzip -q chromium.zip
           curl --proto '=https' --fail --silent --show-error --location --retry 2 \
             --output axe.min.js 'https://cdn.jsdelivr.net/npm/axe-core@4.10.3/axe.min.js'
@@ -136,4 +136,4 @@ jobs:
         run: |
           python tests/application_shell.py \
             --chrome "$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell" \
-            --axe "$RUNNER_TEMP/axe.min.js"
+            --axe "$RUNNER_TEMP/axe.min.js" --file-manager

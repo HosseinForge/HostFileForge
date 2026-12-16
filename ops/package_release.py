@@ -21,7 +21,7 @@ RUNTIME = (
     "optimizer.php", "OPTIMIZER_GUIDE_FA.md", "templates/optimizer-page.php", "assets/css/optimizer.css", "assets/js/optimizer.js",
     "assets/css/style.css", "assets/js/app.js", "downloadFileManager/actions.php", "downloadFileManager/bootstrap.php",
     "downloadFileManager/downloadAction.php", "downloadFileManager/downloadFileManager.php", "downloadFileManager/operations.php",
-    "downloadFileManager/assets/css/style.css", "downloadFileManager/assets/js/app.js", "downloadFileManager/assets/js/operations.js",
+    "downloadFileManager/assets/css/style.css", "downloadFileManager/assets/css/file-manager.css", "downloadFileManager/assets/js/app.js", "downloadFileManager/assets/js/operations.js",
     "downloadFileManager/lib/functions.php", "downloadFileManager/lib/list.php",
     "downloadFileManager/lib/Operations.php", "downloadFileManager/lib/Browse.php", "downloadFileManager/lib/Batch.php", "lib/FileManagerState.php", "FILE_MANAGER_GUIDE_FA.md",
     "lib/FileOperationStore.php", "lib/FileOperationQueue.php", "lib/FileOperationRunner.php", "lib/FileOperationPayload.php",
@@ -59,6 +59,7 @@ PUBLIC_TESTS = (
     "file_operations_driver.php", "media_library.py", "uploads.py", "hash_vectors.js", "drive.php", "fault-drive.php",
     "crash-drive.php", "initialization.py", "optimizer_web.py", "mission07.py", "mission07_browser.cjs", "branding.py",
     "directory_helper_acceptance.php", "directory_helper_container.sh", "application_shell.py", "application_shell_browser.cjs",
+    "professional_file_manager_browser.cjs",
 )
 SCREENSHOTS = ("login-en", "login-fa", "downloader-en", "downloader-fa", "file-manager",
                "uploads", "operations", "trash", "media-library", "optimizer", "mobile", "branding-en", "branding-fa")

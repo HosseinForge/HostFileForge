@@ -4,3 +4,5 @@ description: Use when designing or reviewing HostFileForge navigation, forms, da
 ---
 
 Read repository-root `DESIGN.md`. Reuse `ApplicationShell` and preserve contextual links and operation selectors on migrated pages. Keep the primary list visible, group secondary actions, and handle loading, empty, completed and failed states in the same flow. Verify native control semantics, visible focus, and subdirectory navigation.
+
+In the File Manager, bound selection to the current page and keep internal clipboard state visible when users change folders. When the destination, execution mode, alternate name or conflict policy changes, discard the preview approval. Require explicit consent for the replacements shown in a complete server preview.

@@ -176,6 +176,17 @@ class Shell(unittest.TestCase):
             self.skipTest('Set --chrome to a local Chromium executable')
         self.configure_brand(OPTIONS.brand)
         self.fixture_jobs()
+        if OPTIONS.file_manager or OPTIONS.file_manager_only:
+            for width in (320, 390):
+                folder = self.h.downloads / f'work-{width}'
+                folder.mkdir()
+                (folder / 'alpha.srt').write_bytes(b'local-alpha')
+                (folder / 'گزارش-beta.srt').write_bytes(b'local-beta')
+                for branch, payload in [('merge-a', b'replacement'), ('merge-b/merge-a', b'original'),
+                                        ('merge-skip/merge-a', b'untouched')]:
+                    location = folder / branch
+                    location.mkdir(parents=True)
+                    (location / 'same.srt').write_bytes(payload)
         runner = ROOT / 'tests' / 'application_shell_browser.cjs'
         profile = self.h.path / 'chrome-m03'
 
@@ -195,11 +206,66 @@ class Shell(unittest.TestCase):
         self.addCleanup(finish_profile)
         result = subprocess.run([shutil.which('node') or 'node', str(runner), self.url, OPTIONS.chrome,
                                  str(profile), OPTIONS.output or '', OPTIONS.axe or '',
-                                 'matrix' if OPTIONS.matrix else 'smoke'],
+                                 'matrix' if OPTIONS.matrix else 'smoke',
+                                 'file-manager-only' if OPTIONS.file_manager_only else 'file-manager' if OPTIONS.file_manager else ''],
                                 input=json.dumps({'password': self.password, 'brand': BRANDS[OPTIONS.brand]}).encode(),
                                 capture_output=True, timeout=350)
         self.assertEqual(result.returncode, 0, (result.stderr + result.stdout).decode(errors='replace'))
+        if OPTIONS.file_manager or OPTIONS.file_manager_only:
+            for width in (320, 390):
+                folder = self.h.downloads / f'work-{width}'
+                self.assertEqual((folder / 'renamed.srt').read_bytes(), b'local-alpha')
+                self.assertEqual((folder / 'destination' / 'alpha.srt').read_bytes(), b'local-alpha')
+                self.assertEqual((folder / 'destination' / 'گزارش-beta.srt').read_bytes(), b'local-beta')
+                self.assertEqual((folder / 'destination' / 'moved-beta.srt').read_bytes(), b'local-beta')
+                self.assertFalse((folder / 'گزارش-beta.srt').exists())
+                self.assertEqual((folder / 'merge-b' / 'merge-a' / 'same.srt').read_bytes(), b'replacement')
+                self.assertEqual((folder / 'merge-skip' / 'merge-a' / 'same.srt').read_bytes(), b'untouched')
         print(result.stdout.decode().strip())
+
+    def test_listing_benchmark(self):
+        if not OPTIONS.benchmark:
+            self.skipTest('Set --benchmark for synthetic listing measurements')
+        session, _, _ = self.signed_in()
+        folder = self.h.downloads / 'benchmark'
+        folder.mkdir()
+        driver = """
+            require 'bootstrap.php';
+            define('DOWNLOAD_DIR', StorageInitializer::ensureRole('download'));
+            require 'downloadFileManager/lib/functions.php';
+            require 'downloadFileManager/lib/Browse.php';
+            require 'downloadFileManager/lib/list.php';
+            require 'lib/ApplicationShell.php';
+            $options = FileManagerBrowse::options([]);
+            $listing = FileManagerBrowse::page('benchmark', $options);
+            ob_start();
+            renderFileView($listing, 'benchmark', $options, str_repeat('0',64));
+            ob_end_clean();
+            echo memory_get_peak_usage(true);
+        """
+        report = []
+        prior = 0
+        route = 'downloadFileManager/downloadFileManager.php?view=listing&path=benchmark&limit=50'
+        for count in (0, 50, 200, 1_000, 4_096, 10_000):
+            for index in range(prior, count):
+                (folder / f'sample-{index:05}.srt').touch()
+            prior = count
+            row = {'entries': count}
+            for key, suffix, expected in [('listing', '', min(50,count)), ('search','&q=sample-00049.srt',int(count >= 50))]:
+                start = time.perf_counter()
+                with self.request(session, route + suffix) as response:
+                    body = response.read()
+                row[key + '_ms'] = round((time.perf_counter() - start) * 1000, 2)
+                self.assertEqual(json.loads(body)['html'].count('<tr data-path='), expected)
+                row[key + '_bytes'] = len(body)
+            row['php_peak_allocated'] = int(subprocess.check_output([transfer.PHP, '-r', driver],
+                cwd=transfer.ROOT, env=self.h.env, timeout=30))
+            report.append(row)
+        if OPTIONS.output:
+            output = Path(OPTIONS.output)
+            output.mkdir(parents=True, exist_ok=True)
+            (output / 'listing-benchmark.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+        print(json.dumps(report))
 
 
 if __name__ == '__main__':
@@ -210,6 +276,9 @@ if __name__ == '__main__':
     parser.add_argument('--archive', type=Path)
     parser.add_argument('--subdirectory', action='store_true')
     parser.add_argument('--matrix', action='store_true')
+    parser.add_argument('--file-manager', action='store_true')
+    parser.add_argument('--file-manager-only', action='store_true')
+    parser.add_argument('--benchmark', action='store_true')
     parser.add_argument('--scratch', default=tempfile.gettempdir())
     parser.add_argument('--brand', type=int, choices=range(len(BRANDS)), default=0)
     OPTIONS, tests = parser.parse_known_args()

@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/bootstrap.php';
 require_once __DIR__ . '/lib/list.php';
 require_once __DIR__ . '/lib/Browse.php';
+require_once dirname(__DIR__) . '/lib/ApplicationShell.php';
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
     http_response_code(405);
     header('Allow: GET');
@@ -11,8 +12,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
 }
 touch_session();
 $csrf = csrf_token();
-$result = $_SESSION['file_manager_result'] ?? [];
-unset($_SESSION['file_manager_result']);
+$view = request_string($_GET, 'view');
+$ajax = in_array($view, ['listing','picker','info'], true);
+$result = $ajax ? [] : ($_SESSION['file_manager_result'] ?? []);
+if (!$ajax) {
+    unset($_SESSION['file_manager_result']);
+}
 session_write_close();
 
 $currentPath = '';
@@ -21,8 +26,6 @@ $pending = null;
 $orphans = [];
 $listingError = $recoveryError = '';
 $options = FileManagerBrowse::options([]);
-$view = request_string($_GET, 'view');
-$ajax = in_array($view, ['listing','picker','info'], true);
 try {
     $currentPath = safeRelativePathFromRequest('path');
     if ($view === 'info') {
@@ -81,45 +84,23 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
 <html lang="<?= I18n::locale() ?>" dir="<?= I18n::direction() ?>">
 <head>
     <meta charset="UTF-8">
-    <?php require_once dirname(__DIR__) . '/lib/ApplicationShell.php'; ApplicationShell::preferencesHead(); ?>
+    <?php ApplicationShell::preferencesHead(); ?>
     <?php I18n::assets(); ?>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="<?= e($csrf) ?>">
     <title><?= SiteBranding::title(t('مدیریت فایل')) ?></title>
     <link rel="stylesheet" href="assets/css/style.css">
     <?php ApplicationShell::head(); ?>
+    <link rel="stylesheet" href="assets/css/file-manager.css">
 </head>
 <body class="localized-page hff-page">
 <?php ApplicationShell::start('files'); ?>
-<main class="container">
-    <header class="top-bar"><h1><?= th('مدیریت فایل') ?></h1><div class="hff-context-links">
-        <a href="uploads.php?<?= e(buildQuery(['path' => $currentPath])) ?>"><?= th('آپلود فایل') ?></a>
-        <a href="library.php?<?= e(buildQuery(['path' => $currentPath])) ?>"><?= th('کتابخانهٔ رسانه') ?></a>
+<main class="container fm-workbench">
+    <header class="fm-header"><h1><?= th('مدیریت فایل') ?></h1><div class="fm-header-actions">
+        <button type="button" class="btn" data-command="mkdir"><?= ApplicationShell::icon('plus') ?><?= th('پوشهٔ جدید') ?></button>
+        <a class="fm-button" data-folder-href="uploads.php" href="uploads.php?<?= e(buildQuery(['path' => $currentPath])) ?>"><?= ApplicationShell::icon('upload') ?><?= th('آپلود فایل') ?></a>
         </div></header>
     <div id="current-path" data-path="<?= e($currentPath) ?>" hidden></div>
-    <div class="toolbar" role="group" aria-label="<?= th('عملیات فایل') ?>">
-        <button type="button" class="btn" data-command="mkdir"><?= th('+ پوشهٔ جدید') ?></button>
-        <button type="button" data-command="copy" data-selection><?= th('کپی') ?></button>
-        <button type="button" data-command="move" data-selection><?= th('انتقال') ?></button>
-        <button type="button" data-command="paste" id="paste-files" disabled><?= th('چسباندن') ?></button>
-        <button type="button" data-command="delete" data-selection><?= th('انتقال به سطل زباله') ?></button>
-        <button type="button" data-command="refresh"><?= th('↻ بازخوانی') ?></button>
-        <details class="more-tools">
-            <summary><?= th('عملیات بیشتر') ?></summary>
-            <div class="toolbar">
-                <button type="button" data-command="cut" data-selection><?= th('برش') ?></button>
-                <button type="button" data-command="stash" data-selection><?= th('حافظهٔ کپی') ?></button>
-                <button type="button" data-command="clear-clipboard" id="clear-clipboard" disabled><?= th('پاک‌کردن حافظه') ?></button>
-                <button type="button" data-command="rename" data-single><?= th('تغییر نام') ?></button>
-                <button type="button" data-command="links" data-selection><?= th('کپی لینک‌ها') ?></button>
-                <button type="button" data-command="library" data-selection><?= th('ابزارهای رسانه برای انتخاب') ?></button>
-                <button type="button" data-command="paths" data-selection><?= th('کپی مسیرها') ?></button>
-                <button type="button" data-command="invert"><?= th('معکوس انتخاب') ?></button>
-                <button type="button" data-command="clear"><?= th('لغو انتخاب') ?></button>
-                <button type="button" id="copy-current-path"><?= th('کپی مسیر فعلی') ?></button>
-            </div>
-        </details>
-    </div>
 
     <?php if (is_string($result['message'] ?? null)): ?>
         <div class="alert <?= in_array($result['status'] ?? '', ['success','queued'], true) ? 'success' : 'error' ?>" role="status"><?= th($result['message']) ?>
@@ -156,16 +137,68 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
         </div>
     <?php endif; ?>
 
-    <p id="clipboard-status" role="status" hidden></p>
-    <p id="selection-status" role="status"></p>
-    <div class="workspace">
-        <aside class="folder-panel">
-            <h2><?= th('پوشه‌ها') ?></h2>
-            <button id="show-folders" type="button"><?= th('مرور پوشه‌ها') ?></button>
-            <div id="folder-tree"></div>
+    <div class="fm-workspace">
+        <aside class="fm-folders" id="fm-folders" aria-labelledby="fm-folders-title">
+            <div class="fm-panel-heading"><h2 id="fm-folders-title"><?= th('پوشه‌ها') ?></h2></div>
+            <div id="fm-folder-content">
+                <a class="fm-root" data-fm-path="" href="?path="><?= ApplicationShell::icon('folder') ?><?= th('پوشهٔ اصلی') ?></a>
+                <div id="folder-tree"></div>
+                <div class="fm-favorites">
+                    <h3><?= th('fm.favorites') ?></h3>
+                    <div id="fm-favorites"></div>
+                    <button id="fm-star" type="button" hidden></button>
+                </div>
+                <details class="fm-favorites fm-recent">
+                    <summary><?= th('پوشه‌های اخیر') ?></summary>
+                    <div id="fm-recent"></div>
+                </details>
+                <nav class="fm-related" aria-label="<?= th('fm.related') ?>">
+                    <a data-folder-href="library.php" href="library.php?<?= e(buildQuery(['path' => $currentPath])) ?>"><?= ApplicationShell::icon('media') ?><?= th('کتابخانهٔ رسانه') ?></a>
+                    <a href="operations.php?tab=trash"><?= ApplicationShell::icon('trash') ?><?= th('سطل زباله') ?></a>
+                </nav>
+            </div>
         </aside>
-        <section class="browser-panel" aria-label="<?= th('فایل‌ها') ?>">
-            <?php renderFileFilters($currentPath,$options); ?>
+        <section class="fm-browser" aria-label="<?= th('فایل‌ها') ?>">
+            <div class="fm-browser-tools">
+                <div class="fm-controls" role="group" aria-label="<?= th('عملیات فایل') ?>">
+                    <button id="show-folders" class="fm-folders-toggle" type="button" aria-haspopup="dialog"><?= ApplicationShell::icon('sidebar') ?><?= th('پوشه‌ها') ?></button>
+                    <button type="button" data-command="refresh"><?= ApplicationShell::icon('refresh') ?><?= th('بازخوانی') ?></button>
+                    <button type="button" data-command="paste" id="paste-files" disabled><?= th('چسباندن') ?></button>
+                    <details class="more-tools">
+                        <summary><?= th('عملیات بیشتر') ?></summary>
+                        <div class="toolbar">
+                            <button type="button" data-command="all"><?= th('انتخاب همهٔ موارد این صفحه') ?></button>
+                            <button type="button" data-command="invert"><?= th('معکوس انتخاب') ?></button>
+                            <button type="button" id="copy-current-path"><?= th('کپی مسیر فعلی') ?></button>
+                            <button type="button" data-command="clear-clipboard" id="clear-clipboard" disabled><?= th('پاک‌کردن حافظه') ?></button>
+                        </div>
+                    </details>
+                </div>
+                <?php renderFileFilters($currentPath,$options); ?>
+                <p id="clipboard-status" class="fm-feedback" role="status" hidden></p>
+                <p id="fm-file-clipboard" class="fm-feedback" role="status" hidden></p>
+                <div id="fm-selection" hidden>
+                    <p id="selection-status" role="status"></p>
+                    <div class="fm-controls">
+                        <button type="button" data-command="copy" data-selection data-batch><?= th('کپی') ?></button>
+                        <button type="button" data-command="move" data-selection data-batch><?= th('انتقال') ?></button>
+                        <button type="button" data-command="delete" data-selection data-batch><?= th('انتقال به سطل زباله') ?></button>
+                        <details class="more-tools">
+                            <summary><?= th('عملیات بیشتر') ?></summary>
+                            <div class="toolbar">
+                                <button type="button" data-command="rename" data-single><?= th('تغییر نام') ?></button>
+                                <button type="button" data-command="inspect" data-single><?= th('مشخصات') ?></button>
+                                <button type="button" data-command="cut" data-selection data-batch><?= th('برش') ?></button>
+                                <button type="button" data-command="stash" data-selection data-batch><?= th('حافظهٔ کپی') ?></button>
+                                <button type="button" data-command="links" data-selection><?= th('کپی لینک‌ها') ?></button>
+                                <button type="button" data-command="library" data-selection><?= th('ابزارهای رسانه برای انتخاب') ?></button>
+                                <button type="button" data-command="paths" data-selection><?= th('کپی مسیرها') ?></button>
+                            </div>
+                        </details>
+                        <button type="button" data-command="clear"><?= th('لغو انتخاب') ?></button>
+                    </div>
+                </div>
+            </div>
             <p id="view-status" role="status" hidden></p>
             <div id="file-view">
                 <?php if ($listingError !== ''): ?>
@@ -175,7 +208,14 @@ header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-actio
                 <?php endif; ?>
             </div>
         </section>
+        <aside id="fm-inspector" class="fm-inspector" aria-labelledby="fm-inspector-title" hidden>
+            <div class="fm-panel-heading"><h2 id="fm-inspector-title"><?= th('مشخصات') ?></h2><button type="button" id="fm-inspector-close"><?= th('بستن') ?></button></div>
+            <div id="fm-inspector-content"></div>
+        </aside>
     </div>
+    <dialog id="fm-folder-dialog" aria-labelledby="fm-folder-dialog-title">
+        <div class="fm-panel-heading"><h2 id="fm-folder-dialog-title"><?= th('پوشه‌ها') ?></h2><form method="dialog"><button type="submit"><?= th('بستن') ?></button></form></div>
+    </dialog>
     <?php renderFileModal($currentPath,$csrf); ?>
     <dialog id="operation-dialog" aria-labelledby="operation-title">
         <h2 id="operation-title"></h2>
