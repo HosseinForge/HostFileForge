@@ -320,7 +320,9 @@ class Shell(unittest.TestCase):
                 (folder / 'alpha.srt').write_bytes(b'local-alpha')
                 (folder / 'گزارش-beta.srt').write_bytes(b'local-beta')
                 for branch, payload in [('merge-a', b'replacement'), ('merge-b/merge-a', b'original'),
-                                        ('merge-skip/merge-a', b'untouched')]:
+                                        ('merge-skip/merge-a', b'untouched'),
+                                        ('queued-merge', b'queued replacement'),
+                                        ('queued-target/queued-merge', b'queued before approval')]:
                     location = folder / branch
                     location.mkdir(parents=True)
                     (location / 'same.srt').write_bytes(payload)
@@ -380,6 +382,7 @@ class Shell(unittest.TestCase):
                 self.assertFalse((folder / 'گزارش-beta.srt').exists())
                 self.assertEqual((folder / 'merge-b' / 'merge-a' / 'same.srt').read_bytes(), b'replacement')
                 self.assertEqual((folder / 'merge-skip' / 'merge-a' / 'same.srt').read_bytes(), b'untouched')
+                self.assertEqual((folder / 'queued-target' / 'queued-merge' / 'same.srt').read_bytes(), b'queued replacement')
                 sink = self.h.downloads / f'pagination-{width}' / 'sink'
                 self.assertEqual({file.name:file.read_bytes() for file in sink.iterdir()},
                                  {'entry-00.srt':b'page fixture 0', 'entry-28.srt':b'page fixture 28'})

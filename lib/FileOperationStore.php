@@ -109,10 +109,11 @@ final class FileOperationStore
         }
         if (($header['version'] ?? null) !== 1 || ($header['id'] ?? null) !== $id
             || !in_array($header['type'] ?? null, [...['copy', 'move', 'trash', 'restore', 'purge', 'bulk'], ...MediaLibraryJobs::TYPES], true)
-            || !in_array($header['state'] ?? null, ['queued', 'running', 'paused', 'retry_wait', 'recovery_required',
+            || !in_array($header['state'] ?? null, ['queued', 'running', 'paused', 'retry_wait', 'recovery_required', 'awaiting_approval',
                 'completed', 'partially_completed', 'failed', 'cancelled'], true)
             || !in_array($header['phase'] ?? null, ['prepare', 'inventory', 'transfer', 'ready', 'publishing',
-                'published', 'removing_source', 'history', 'cleanup', 'purging', 'merge', 'scan_move', 'scan_copy', 'transfer_copy', 'validate_copy', 'done'], true)
+                'published', 'removing_source', 'history', 'cleanup', 'purging', 'merge', 'scan_move', 'scan_copy', 'transfer_copy', 'validate_copy',
+                'merge_scan', 'merge_plan', 'merge_approval', 'merge_validate', 'merge_cleanup', 'done'], true)
             || (isset($header['conflict_policy']) && (!in_array($header['conflict_policy'], DirectoryMergePlan::POLICIES, true)
                 || !in_array($header['type'], ['copy', 'move'], true)))
             || (isset($header['batch_parent']) && (!is_string($header['batch_parent'])
@@ -182,6 +183,12 @@ final class FileOperationStore
                 || !self::identityList($detail['source_parent'] ?? null, 5)
                 || !self::identityList($detail['target_parent'] ?? null, 5)
                 || (isset($detail['copy_stream']) && !is_array($detail['copy_stream']))))
+            || (isset($detail['stream_merge']) && (!is_array($detail['stream_merge'])
+                || ($detail['stream_merge']['version'] ?? null) !== 1
+                || !is_string($detail['stream_merge']['owner'] ?? null)
+                || !self::identityList($detail['stream_merge']['parent'] ?? null, 5)
+                || !self::identityList($detail['stream_merge']['source_parent'] ?? null, 5)
+                || !is_array($detail['stream_merge']['target'] ?? null)))
             || (isset($detail['batch_target']) && !self::identityList($detail['batch_target'], 5))
             || !is_int($detail['target_device'] ?? null) || !is_array($detail['history'] ?? null)
             || (isset($detail['directory_mode']) && !in_array($detail['directory_mode'], ['standard', 'strict'], true))
@@ -248,17 +255,17 @@ final class FileOperationStore
         self::write($root . '/jobs/' . self::id($detail['id']) . '.data', $detail, self::DETAIL_LIMIT);
     }
 
-    public static function mergeProgress(string $root, string $id, array $plan): array
+    public static function mergeProgress(string $root, string $id, int $count): array
     {
         $progress = self::read($root . '/jobs/' . self::id($id) . '.merge', self::DETAIL_LIMIT);
         if ($progress === null) {
             return ['index' => 0, 'parents' => [], 'committed' => []];
         }
         if (($progress['version'] ?? null) !== 1 || ($progress['id'] ?? null) !== $id
-            || !is_int($progress['index'] ?? null) || $progress['index'] < 0 || $progress['index'] > count($plan['rows'])
+            || !is_int($progress['index'] ?? null) || $progress['index'] < 0 || $progress['index'] > $count
             || !is_array($progress['parents'] ?? null) || !is_array($progress['committed'] ?? null)
             || (isset($progress['intent']) && (!self::identityList($progress['intent']['identity'] ?? null, 5)
-                || !in_array($progress['intent']['phase'] ?? null, ['publish', 'detach'], true)))) {
+                || !in_array($progress['intent']['phase'] ?? null, ['publish', 'verify_prior', 'detach'], true)))) {
             throw self::error();
         }
         return $progress;
@@ -356,7 +363,7 @@ final class FileOperationStore
     private static function copyPagePath(string $root, string $id, string $kind, int $index, bool $create): ?string
     {
         $directory = $root . '/copy-pages/' . self::id($id);
-        if (!in_array($kind, ['inventory','receipts'], true) || $index < 0 || $index > 200000) {
+        if (!in_array($kind, ['inventory','receipts','merge-inventory','merge-plan'], true) || $index < 0 || $index > 200000) {
             throw self::error();
         }
         foreach ([dirname($directory), $directory] as $parent) {

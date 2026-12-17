@@ -6,7 +6,7 @@ final class FileManagerBatch
     public const MAX_ITEMS = 8;
 
     public static function run(string $action, string $items, string $target, string $csrf,
-        bool $queued = false, string $requestId = '', string $policy = 'abort', bool $preview = false, bool $durable = false): array
+        bool $queued = false, string $requestId = '', string $policy = 'abort', bool $preview = false, bool $durable = false, bool $backgroundPreview = false): array
     {
         $action = substr($action, 5);
         if (!in_array($action, ['copy','move','delete'], true)) {
@@ -65,6 +65,9 @@ final class FileManagerBatch
                 'message'=>t('تمام موارد در صف ثبت شدند.')];
         }
         if ($preview) {
+            if ($backgroundPreview && count($plan) !== 1) {
+                throw new JobError('fm_batch', t('fm.mergeSingleReview'), 422);
+            }
             if ($action === 'delete') {
                 throw new JobError('fm_conflict_policy', 'سیاست تعارض برای این عملیات معتبر نیست.', 422);
             }
@@ -74,7 +77,8 @@ final class FileManagerBatch
                 try {
                     $destination = $item['destination'];
                     if ($destination !== null && managerEntry($destination, true) !== null) {
-                        $row += FileOperationQueue::preview($action, $item['path'], $destination, $policy, $csrf);
+                        $row += FileOperationQueue::preview($action, $item['path'], $destination, $policy, $csrf,
+                            count($plan) === 1 ? $requestId : null, $item['guard'], $backgroundPreview);
                     }
                 } catch (JobError $failure) {
                     $row += ['reason' => $failure->reason, 'message' => t($failure->getMessage())];

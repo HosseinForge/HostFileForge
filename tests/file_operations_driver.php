@@ -51,6 +51,19 @@ function fixtureBatch(string $kind, string $folder, string $target, string $requ
     return FileOperationQueue::enqueueBatch($kind, $items, $target, 'fixture', $request);
 }
 
+function expireFixtureMerge(string $id): bool
+{
+    $root = FileOperationStore::root() ?? throw new RuntimeException('Fixture queue is missing.');
+    $job = FileOperationStore::header($root, $id) ?? throw new RuntimeException('Fixture job is missing.');
+    $detail = FileOperationStore::detail($root, $id);
+    $detail['stream_merge']['seal']['expires'] = time() - 1;
+    $detail['stream_merge']['seal_mac'] = DirectoryMergeManifest::authenticate($job, $detail['stream_merge']['seal']);
+    $job['preview_expires'] = time() - 1;
+    FileOperationStore::saveDetail($root, $detail);
+    FileOperationStore::saveHeader($root, $job);
+    return true;
+}
+
 try {
     $action = $argv[2];
     $seconds = (float)($argv[4] ?? 4);
@@ -92,9 +105,15 @@ try {
         'stream-copy' => FileOperationQueue::enqueue('copy', $argv[3], $argv[4], streamDirectoryCopy: true),
         'enqueue-batch' => fixtureBatch($argv[3], $argv[4], $argv[5], $argv[6]),
         'batch-results' => FileOperationQueue::batchResults($argv[3], (int)$argv[4]),
+        'large-merge-prepare' => FileOperationQueue::prepareMerge($argv[3], $argv[4], $argv[5], $argv[6], $argv[8] ?? 'fixture', $argv[7]),
+        'large-merge-review' => FileOperationQueue::mergeReview($argv[3], $argv[5] ?? 'fixture', (int)($argv[4] ?? 1)),
+        'large-merge-expire' => expireFixtureMerge($argv[3]),
+        'large-merge-approve' => FileOperationQueue::approveMerge($argv[3], $argv[6] ?? 'fixture', $argv[4], ($argv[5] ?? '') === 'yes'),
         'merge-preview' => FileOperationQueue::preview($argv[3], $argv[4], $argv[5], $argv[6], 'fixture'),
         'merge-enqueue' => FileOperationQueue::enqueue($argv[3], $argv[4], $argv[5], csrf: 'fixture',
             conflictPolicy: $argv[6], previewToken: $argv[7]),
+        'reserve-upload' => Uploads::begin($argv[3], $argv[4], 1, hash('sha256', 'x'), bin2hex(random_bytes(16))),
+        'cancel-upload' => Uploads::control($argv[3], 'cancel'),
         'overview' => FileOperationQueue::overview(),
         'directory-publication' => probeDirectoryPublication($fixture),
         'control' => FileOperationQueue::control($argv[3], $argv[4]),

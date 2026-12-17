@@ -571,6 +571,12 @@ function resetApproval() {
     const policy = operationContent.querySelector('[name=conflict_policy]');
     const mode = operationContent.querySelector('[name=run_mode]');
     const merging = policy && policy.value !== 'abort';
+    const background = operationContent.querySelector('[name=background_preview]');
+    if (background) {
+        background.closest('label').hidden = !merging;
+        background.disabled = !merging;
+    }
+    confirmButton.hidden = false;
     if (mode) {
         if (merging) mode.value = 'background';
         mode.disabled = merging;
@@ -655,6 +661,14 @@ function openOperation(action, items, fromClipboard = false) {
             node('option',FilmBaz.t("ادغام پوشه‌ها و نگهداری هر دو فایل"),policy).value = 'merge_keep_both';
             const mergeNote = node('p',FilmBaz.t("fm.queueMerge"),operationContent);
             mergeNote.hidden = true;
+            if (items.length === 1 && items[0].folder) {
+                const label = node('label','',operationContent);
+                const checkbox = node('input','',label);
+                checkbox.type = 'checkbox';
+                checkbox.name = 'background_preview';
+                label.append(FilmBaz.t("fm.mergeBackground"));
+                checkbox.addEventListener('change',resetApproval);
+            }
             mode.addEventListener('change',resetApproval);
             policy.addEventListener('change', () => {
                 mergeNote.hidden = policy.value === 'abort';
@@ -731,7 +745,7 @@ document.getElementById('advanced-form').addEventListener('submit', async event 
         approvalKey = approvalFields.toString();
         previewOnly = operation.approval?.key !== approvalKey;
         if (previewOnly) {
-            payload.set('merge_preview','1');
+            payload.set('merge_preview',fields.has('background_preview') ? 'background' : '1');
         } else {
             if (operation.approval.checkbox && !operation.approval.checkbox.checked) return;
             payload.set('items',JSON.stringify(itemFields.map(item => ({...item,
@@ -739,7 +753,7 @@ document.getElementById('advanced-form').addEventListener('submit', async event 
         }
     }
     const queued = durable || action === 'delete' || fields.get('run_mode') === 'background' || policy !== 'abort';
-    if (queued && !previewOnly) {
+    if (queued) {
         const values = new URLSearchParams(payload);
         values.delete('request_id');
         const inputs = values.toString();
@@ -782,13 +796,18 @@ document.getElementById('advanced-form').addEventListener('submit', async event 
                 pathLabel(node('p',FilmBaz.t("fm.source") + ' ',line),row.source);
                 pathLabel(node('p',FilmBaz.t("fm.destination") + ' ',line),row.destination);
                 node('p',detail,line);
+                if (row.preview_state === 'preparing' && /^[a-f0-9]{32}$/.test(row.operation_id || '')) {
+                    node('a',FilmBaz.t("fm.mergeOpenReview"),line).href = 'operations.php?job=' + encodeURIComponent(row.operation_id);
+                    confirmButton.hidden = true;
+                }
                 if (summary) {
                     node('p',FilmBaz.t("fm.mergeTotals", {
                         folders:FilmBaz.number(summary.merge), bytes:FilmBaz.number(summary.metadata_bytes),
                     }),line);
                 }
             }
-            operationStatus.textContent = FilmBaz.t(complete ? "fm.previewReady" : "fm.previewBlocked");
+            operationStatus.textContent = FilmBaz.t(previews.some(row => row.preview_state === 'preparing')
+                ? "fm.mergePreparing" : complete ? "fm.previewReady" : "fm.previewBlocked");
             previewPanel.replaceChildren(preview);
             if (!complete) return;
             let checkbox;

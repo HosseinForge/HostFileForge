@@ -55,7 +55,7 @@ final class FileOperationRunner
         $this->job['state'] = 'running';
         $this->save();
         try {
-            if ($this->detail['copy_payload']) {
+            if ($this->detail['copy_payload'] || ($this->detail['stream_merge']['needs_stage'] ?? false)) {
                 $stageBase = FileOperationStore::staging($this->root, $this->detail['alternate_stage']);
                 if ($stageBase === null || !FileManagerState::matches(self::named($stageBase), $this->detail['stage_base_identity'])) {
                     throw self::conflict('fm_stage_volume', 'هویت پوشهٔ موقت خصوصی با رکورد عملیات مطابقت ندارد.');
@@ -63,9 +63,22 @@ final class FileOperationRunner
                 $this->stage = $stageBase . '/' . $this->job['id'];
             }
             // A slice either makes durable progress or yields. No background transfer runs under a tree lock.
+            if (isset($this->detail['stream_merge']) && !isset($header['approved_merge'])
+                && in_array($header['phase'], ['merge_scan','merge_plan','merge_approval'], true)
+                && ($header['preview_expires'] ?? $header['created'] + DirectoryMergeWorkflow::PREPARE_TTL) <= time()) {
+                $this->job['cancel_requested'] = true;
+                $this->job['merge_expired'] = true;
+                $this->save();
+            }
             if ($this->job['cancel_requested'] ?? false) {
                 if ($this->job['phase'] === 'merge') {
                     $this->merge()->step(true);
+                } elseif (isset($this->detail['stream_merge'])) {
+                    if ($this->job['phase'] !== 'merge_cleanup') {
+                        $this->job['merge_cleanup_result'] = 'cancelled';
+                        $this->phase('merge_cleanup');
+                    }
+                    $this->mergeCleanup();
                 } else {
                     $this->cancel();
                 }
@@ -111,7 +124,7 @@ final class FileOperationRunner
 
     private function advance(): void
     {
-        $merge = $this->job['phase'] === 'merge' ? $this->merge() : null;
+        $merge = null;
         while (microtime(true) < $this->deadline && $this->job['state'] === 'running') {
             if ($this->applyControl()) {
                 return;
@@ -159,11 +172,58 @@ final class FileOperationRunner
                     }
                     $this->phase('ready');
                     break;
-                case 'merge':
-                    if ($merge === null || !$merge->step()) {
+                case 'merge_scan':
+                    $this->confirmMergeRoots();
+                    $started = hrtime(true);
+                    $complete = $this->mergeWorkflow()->inventory([
+                        'identity'=>$this->detail['initial_identity'], 'ctime'=>$this->detail['initial_ctime'], 'nlink'=>managerEntry($this->job['source'])['nlink'],
+                    ]);
+                    $this->timing('inventory_ms', $started);
+                    $this->job['inventory_entries'] = $this->detail['stream_merge']['scan']['entries'];
+                    if (!$complete) {
+                        return;
+                    }
+                    $this->phase('merge_plan');
+                    break;
+                case 'merge_plan':
+                    $this->confirmMergeRoots();
+                    $started = hrtime(true);
+                    $complete = $this->mergeWorkflow()->plan();
+                    $this->timing('merge_plan_ms', $started);
+                    if (!$complete) {
+                        return;
+                    }
+                    $seal = $this->detail['stream_merge']['seal'];
+                    $this->job['preview_expires'] = $seal['expires'];
+                    $this->job['total_entries'] = $seal['entries'];
+                    $this->job['total_files'] = $seal['summary']['files'];
+                    $this->job['total_bytes'] = $seal['summary']['copy_bytes'] + $seal['summary']['metadata_bytes'];
+                    if ($this->applyControl('merge_approval')) {
                         return;
                     }
                     break;
+                case 'merge_approval':
+                    $this->job['state'] = 'awaiting_approval';
+                    return;
+                case 'merge_validate':
+                    $this->confirmMergeRoots();
+                    $started = hrtime(true);
+                    $complete = $this->mergeWorkflow()->validate();
+                    $this->timing('validation_ms', $started);
+                    if (!$complete) {
+                        return;
+                    }
+                    $this->phase('merge');
+                    break;
+                case 'merge':
+                    $merge ??= $this->merge();
+                    if (!$merge->step()) {
+                        return;
+                    }
+                    break;
+                case 'merge_cleanup':
+                    $this->mergeCleanup();
+                    return;
                 case 'prepare':
                 case 'inventory':
                     $this->prepareDirectoryPublisher();
@@ -213,18 +273,65 @@ final class FileOperationRunner
             });
     }
 
-    private function merge(): DirectoryMergeExecution
+    private function mergeWorkflow(): DirectoryMergeWorkflow
     {
-        if (!isset($this->detail['merge'], $this->job['conflict_policy'])) {
+        if (!isset($this->detail['stream_merge']) || !($this->job['large_merge'] ?? false)) {
             throw FileOperationStore::error();
         }
-        $progress = FileOperationStore::mergeProgress($this->root, $this->job['id'], $this->detail['merge']);
-        return new DirectoryMergeExecution($this->job, $this->detail, $progress, $this->stage, $this->deadline,
-            function (array $state): void {
+        return new DirectoryMergeWorkflow($this->root, $this->job, $this->detail, $this->deadline, $this->saveDetail(...), $this->point(...));
+    }
+
+    private function confirmMergeRoots(): void
+    {
+        $state = $this->detail['stream_merge'] ?? throw FileOperationStore::error();
+        if (!FileManagerState::matches(managerEntry(getParentRelativePath($this->job['source'])), $state['source_parent'])
+            || !FileManagerState::matches(managerEntry(getParentRelativePath($this->job['destination'])), $state['parent'])
+            || DirectoryMergePlan::stamp(managerEntry($this->job['destination'])) !== $state['target']) {
+            throw DirectoryMergeWorkflow::stale();
+        }
+    }
+
+    private function mergeCleanup(): void
+    {
+        $state = $this->detail['stream_merge'];
+        $result = $this->job['merge_cleanup_result'] ?? FileOperationStore::mergeProgress(
+            $this->root, $this->job['id'], $state['seal']['entries'] ?? 0)['result'] ?? null;
+        if (!in_array($result, ['completed','partially_completed','cancelled'], true)
+            || FileOperationStore::exists($this->stage) || FileOperationStore::exists($this->stage . '.merge-prior')) {
+            throw FileOperationStore::error();
+        }
+        if (!$this->mergeWorkflow()->discard()) {
+            return;
+        }
+        $this->job['state'] = $result;
+        $this->job['finished'] = time();
+        if ($this->job['merge_expired'] ?? false) {
+            $this->job['reason'] = 'fm_merge_expired';
+        }
+        $this->phase('done');
+    }
+
+    private function merge(): DirectoryMergeExecution
+    {
+        $detail = $this->detail;
+        $manifest = null;
+        if (isset($detail['stream_merge'])) {
+            $seal = DirectoryMergeWorkflow::seal($this->job, $detail['stream_merge'], true);
+            $manifest = new DirectoryMergeManifest($this->root, $this->job['id'], $seal);
+            $detail['merge'] = ['root_parent'=>$seal['parent']];
+        } elseif (!isset($detail['merge'], $this->job['conflict_policy'])) {
+            throw FileOperationStore::error();
+        }
+        $count = $manifest === null ? count($detail['merge']['rows']) : $manifest->count();
+        $progress = FileOperationStore::mergeProgress($this->root, $this->job['id'], $count);
+        return new DirectoryMergeExecution($this->job, $detail, $progress, $this->stage, $this->deadline,
+            function (array $state) use ($manifest): void {
                 $started = hrtime(true);
                 FileOperationStore::saveMergeProgress($this->root, $this->job['id'], $state);
                 $this->timing('journal_ms', $started);
-                $this->save();
+                if ($manifest === null || $this->job['phase'] !== 'merge') {
+                    $this->save();
+                }
             }, $this->tree(...), $this->point(...), function (string $source, string $target): void {
                 $path = $this->job['source'] . ($source === '' ? '' : '/' . $source);
                 foreach ($this->detail['history'] as $reference) {
@@ -232,7 +339,7 @@ final class FileOperationRunner
                         $this->updateHistory(new ProgressManager(), $reference, $target);
                     }
                 }
-            });
+            }, $manifest);
     }
 
     private function prepareDirectoryPublisher(): void
@@ -898,6 +1005,15 @@ final class FileOperationRunner
 
     private function save(): void
     {
+        if (isset($this->detail['stream_merge'])) {
+            $stream = $this->detail['stream_merge'];
+            $this->job['merge_planned'] = $stream['planned'] ?? 0;
+            $this->job['merge_manifest_bytes'] = $stream['manifest_bytes'] ?? 0;
+            $this->job['merge_plan_bytes'] = $stream['plan_bytes'] ?? 0;
+            $this->job['validation_entries'] = $stream['validated'] ?? 0;
+            $this->job['peak_memory_bytes'] = max($this->job['peak_memory_bytes'] ?? 0, memory_get_peak_usage(true));
+            $this->job['peak_slice_ms'] = max($this->job['peak_slice_ms'] ?? 0, round((hrtime(true) - $this->sliceStarted) / 1e6, 3));
+        }
         if ($this->detail['stream_copy'] ?? false) {
             $stream = $this->detail['copy_stream'] ?? [];
             $this->job['copy_manifest_bytes'] = $stream['manifest_bytes'] ?? 0;

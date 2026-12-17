@@ -278,6 +278,27 @@ module.exports = async function testFileManager(ui, password) {
         await tap('#operation-confirm');
         await completeJob(await lastJob(),'partially_completed');
 
+        const queuedMerge = row(work + '/queued-merge');
+        await navigate(listing(work),queuedMerge);
+        await openMenu(queuedMerge);
+        await tap(queuedMerge + ' .copy-btn');
+        await chooseDestination('queued-target');
+        await field('#operation-content [name=conflict_policy]','merge_overwrite');
+        await tap('#operation-content label:has([name=background_preview])');
+        await tap('#operation-confirm');
+        const reviewJob = await lastJob();
+        await completeJob(reviewJob,'awaiting_approval');
+        await wait('[name=confirm_replace]:required','Explicit approval for the complete background plan');
+        await checkLayout('touch-' + width + '-merge-review',width);
+        await capture('workflow-' + width + '-merge-review');
+        await axe('touch-' + width + '-merge-review');
+        await tap('label:has([name=confirm_replace])');
+        const approvalNavigation = await evaluate('performance.timeOrigin');
+        await tap('button[value=approve_merge]');
+        await eventually(() => evaluate('performance.timeOrigin !== ' + approvalNavigation +
+            ' && document.readyState === "complete"'),'Background approval saved');
+        await completeJob(reviewJob);
+
         await navigate(listing(work),renamed);
         await openMenu(renamed);
         await tap(renamed + ' .delete-btn');

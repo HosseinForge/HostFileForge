@@ -238,11 +238,36 @@ final class MediaInventory
         $identity = $file['identity'];
         $path = $file['path'];
         MediaFiles::confirm($path, $identity);
+        return self::hashStream($file, $cursor, $deadline, managerOpenFile($path, array_slice($identity, 0, 5)),
+            static fn() => MediaFiles::confirm($path, $identity));
+    }
+
+    /** For merge-owned files under the already verified private staging directory. */
+    public static function hashPrivateStep(string $path, array $identity, array &$cursor, float $deadline): ?string
+    {
+        $confirm = static function () use ($path, $identity): void {
+            $entry = FileOperationRunner::named($path);
+            if ($entry === null || MediaFiles::snapshot($entry) !== $identity || $entry['nlink'] !== 1) {
+                throw MediaFiles::changed();
+            }
+        };
+        $confirm();
+        $stream = @fopen($path, 'rb');
+        if ($stream === false) {
+            throw MediaFiles::changed();
+        }
+        return self::hashStream(['path'=>$path,'identity'=>$identity], $cursor, $deadline, $stream, $confirm);
+    }
+
+    /** @param resource $in */
+    private static function hashStream(array $file, array &$cursor, float $deadline, $in, Closure $confirm): ?string
+    {
+        $identity = $file['identity'];
         $offset = $cursor['offset'] ?? 0;
-        $hash = self::hashContext($file, $cursor);
-        $in = managerOpenFile($path, array_slice($identity, 0, 5));
         try {
-            if (fseek($in, $offset) !== 0) {
+            $hash = self::hashContext($file, $cursor);
+            $opened = fstat($in);
+            if ($opened === false || MediaFiles::snapshot($opened) !== $identity || fseek($in, $offset) !== 0) {
                 throw MediaFiles::changed();
             }
             $limit = min($identity[3], $offset + self::HASH_SLICE);
@@ -258,7 +283,7 @@ final class MediaInventory
             if ($stat === false || MediaFiles::snapshot($stat) !== $identity) {
                 throw MediaFiles::changed();
             }
-            MediaFiles::confirm($path, $identity);
+            $confirm();
         } finally {
             fclose($in);
         }

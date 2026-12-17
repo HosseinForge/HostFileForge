@@ -48,29 +48,15 @@ final class DirectoryMergePlan
             };
             $name = $path;
             $alternate = null;
-            if (($above['action'] ?? null) === 'conflict' || ($existing !== null && ($existing['mode'] & 0170000) !== $entry['identity'][2])) {
-                $action = 'conflict';
-            } elseif ($directory) {
-                $action = $existing === null ? 'mkdir' : 'merge';
-            } elseif ($existing === null) {
-                $action = 'add';
-            } else {
-                $action = match ($policy) {
-                    'merge_overwrite' => 'replace',
-                    'merge_newer' => $existing['mtime'] > 0 && $entry['identity'][4] > $existing['mtime'] ? 'replace' : 'skip',
-                    'merge_skip' => 'skip',
-                    'merge_keep_both' => 'keep',
-                    default => 'conflict',
-                };
-                if ($action === 'keep') {
-                    if ($path === '') {
-                        $base = getParentRelativePath($target);
-                        $candidate = self::keepBoth($base, basename($target), [], $deadline);
-                        $alternate = $base === '' ? $candidate : $base . '/' . $candidate;
-                    } else {
-                        $name = self::keepBoth($target, $path, $reserved, $deadline);
-                        $reserved[FileManagerState::fold($name)] = true;
-                    }
+            $action = self::action($entry['identity'], $existing, $above['action'] ?? null, $policy);
+            if ($action === 'keep') {
+                if ($path === '') {
+                    $base = getParentRelativePath($target);
+                    $candidate = self::keepBoth($base, basename($target), [], $deadline);
+                    $alternate = $base === '' ? $candidate : $base . '/' . $candidate;
+                } else {
+                    $name = self::keepBoth($target, $path, $reserved, $deadline);
+                    $reserved[FileManagerState::fold($name)] = true;
                 }
             }
             $index[$path] = count($rows);
@@ -86,6 +72,26 @@ final class DirectoryMergePlan
             }
         }
         return ['rows' => $rows, 'summary' => $totals];
+    }
+
+    public static function action(array $identity, ?array $existing, ?string $parentAction, string $policy): string
+    {
+        if ($parentAction === 'conflict' || ($existing !== null && ($existing['mode'] & 0170000) !== $identity[2])) {
+            return 'conflict';
+        }
+        if ($identity[2] === self::DIRECTORY) {
+            return $existing === null ? 'mkdir' : 'merge';
+        }
+        if ($existing === null) {
+            return 'add';
+        }
+        return match ($policy) {
+            'merge_overwrite' => 'replace',
+            'merge_newer' => $existing['mtime'] > 0 && $identity[4] > $existing['mtime'] ? 'replace' : 'skip',
+            'merge_skip' => 'skip',
+            'merge_keep_both' => 'keep',
+            default => 'conflict',
+        };
     }
 
     public static function token(string $kind, string $source, string $target, string $policy,

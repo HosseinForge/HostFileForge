@@ -77,7 +77,7 @@ class DurableOperations(unittest.TestCase):
                 time.sleep(.15)
             next_job = self.call('run-batch', identifier, 4) or self.get(identifier)
             metrics = ('state', 'phase', 'committed_bytes', 'verified_bytes', 'processed_files',
-                       'inventory_entries', 'validation_entries')
+                       'inventory_entries', 'validation_entries', 'merge_planned', 'processed_entries')
             if any(next_job.get(key) != job.get(key) for key in metrics):
                 stalled_at = time.monotonic()
             job = next_job
@@ -340,6 +340,429 @@ class DurableOperations(unittest.TestCase):
         self.assertEqual(original.read_bytes(), payload)
         self.evidence('streamed_leaf_pause_and_publication_restart', bytes=len(payload),
                       sha256=hashlib.sha256(payload).hexdigest(), independent_inode=True)
+
+    def prepare_large_merge(self, kind, source, destination, policy, request=None):
+        request = request or secrets.token_hex(16)
+        return self.call('large-merge-prepare', kind, source, destination, policy, request)
+
+    def approve_large_merge(self, job):
+        return self.call('large-merge-approve', job['id'], self.call('large-merge-review', job['id'])['token'], 'yes')
+
+    def test_large_merge_policies(self):
+        for kind in ('copy', 'move'):
+            for policy in ('merge_overwrite', 'merge_skip', 'merge_newer', 'merge_keep_both'):
+                with self.subTest(kind=kind, policy=policy):
+                    source = self.root / f'from-{kind}-{policy}'
+                    target = self.root / f'to-{kind}-{policy}'
+                    (source / 'nested').mkdir(parents=True)
+                    (target / 'nested').mkdir(parents=True)
+                    (source / 'fresh').mkdir()
+                    (source / 'nested' / 'same.mkv').write_bytes(b'source content')
+                    (source / 'nested' / 'empty.mkv').touch()
+                    (source / 'nested' / 'older.mkv').write_bytes(b'source older')
+                    (target / 'nested' / 'same.mkv').write_bytes(b'target content')
+                    (target / 'nested' / 'older.mkv').write_bytes(b'target newer')
+                    (target / 'nested' / 'target-only.mkv').write_bytes(b'preserve destination')
+                    for path, epoch in [(source / 'nested' / 'same.mkv', 1600000020),
+                                        (target / 'nested' / 'same.mkv', 1600000010),
+                                        (source / 'nested' / 'older.mkv', 1600000010),
+                                        (target / 'nested' / 'older.mkv', 1600000020)]:
+                        os.utime(path, (epoch, epoch))
+                    source_ids = {f.name: f.stat().st_ino for f in (source / 'nested').iterdir()}
+                    target_id = target.stat().st_ino
+                    self.assertEqual(self.queue(kind, source.name, target.name, rejected=True), 'fm_exists')
+                    request = secrets.token_hex(16)
+                    job = self.prepare_large_merge(kind, source.name, target.name, policy, request)
+                    self.assertEqual(self.prepare_large_merge(kind, source.name, target.name, policy, request)['id'], job['id'])
+                    self.finish(job['id'], 'awaiting_approval')
+                    self.assertIsNone(self.call('step', job['id'], 2))
+                    self.assertEqual((target / 'nested' / 'same.mkv').read_bytes(), b'target content')
+                    review = self.call('large-merge-review', job['id'])
+                    targets = {row['source']:row['target'] for row in review['rows']}
+                    self.assertEqual(self.call('large-merge-approve', job['id'], '0'*64, 'yes', rejected=True), 'fm_merge_stale')
+                    self.assertEqual(self.call('large-merge-review', job['id'], 1, 'different-session', rejected=True), 'fm_merge_stale')
+                    if review['summary']['replace']:
+                        self.assertEqual(self.call('large-merge-approve', job['id'], review['token'], '', rejected=True), 'fm_merge_stale')
+                    self.approve_large_merge(job)
+                    self.assertEqual(self.approve_large_merge_id(job['id'], review['token'])['id'], job['id'])
+                    end = self.finish(job['id'], 'partially_completed' if policy in ('merge_skip','merge_newer') else 'completed')
+                    expected = {'target-only.mkv':b'preserve destination','empty.mkv':b'',
+                                'same.mkv':b'target content','older.mkv':b'target newer'}
+                    if policy in ('merge_overwrite','merge_newer'):
+                        expected['same.mkv'] = b'source content'
+                    if policy == 'merge_overwrite':
+                        expected['older.mkv'] = b'source older'
+                    if policy == 'merge_keep_both':
+                        for name,data in [('same.mkv',b'source content'),('older.mkv',b'source older')]:
+                            relative = targets['nested/' + name]
+                            self.assertRegex(relative, r'^nested/.+ \(merge-[0-9]+-[0-9]+\)\.mkv$')
+                            expected[Path(relative).name] = data
+                    self.assertEqual({f.name:f.read_bytes() for f in (target / 'nested').iterdir()}, expected)
+                    self.assertEqual(target.stat().st_ino, target_id)
+                    self.assertTrue((target / 'fresh').is_dir())
+                    self.assertEqual((target / 'nested' / 'empty.mkv').stat().st_ino == source_ids['empty.mkv'], kind == 'move')
+                    if kind == 'copy':
+                        self.assertEqual((source / 'nested' / 'same.mkv').read_bytes(), b'source content')
+                        self.assertEqual(end['copied_files'], review['summary']['add'] + review['summary']['replace'] + review['summary']['keep'])
+                    elif policy in ('merge_skip','merge_newer'):
+                        self.assertTrue((source / 'nested' / 'older.mkv').exists())
+                        self.assertFalse((source / 'nested' / 'empty.mkv').exists())
+                    else:
+                        self.assertFalse(source.exists())
+                    self.evidence('large_merge_policy', kind=kind, policy=policy, state=end['state'],
+                                  copy_bytes=end.get('committed_bytes'), metadata_bytes=end.get('metadata_bytes',0))
+
+    def approve_large_merge_id(self, identifier, token):
+        return self.call('large-merge-approve', identifier, token, 'yes')
+
+    def test_large_merge_scale(self):
+        sizes = tuple(map(int, os.environ.get('HFF_MERGE_SIZES','1000,4097').split(',')))
+        cases = [(size, 'copy' if order % 2 == 0 else 'move') for order,size in enumerate(sizes)]
+        if 50000 in sizes:
+            other = 'move' if (50000,'copy') in cases else 'copy'
+            cases.insert(1,(50000,other))
+        for size,kind in cases:
+            with self.subTest(size=size, kind=kind):
+                source = self.root / f'scale-source-{size}-{kind}'
+                target = self.root / f'scale-target-{size}-{kind}'
+                source.mkdir()
+                target.mkdir()
+                expected_files = {'destination-only.mkv':b'an unrelated destination member'}
+                (target / 'destination-only.mkv').write_bytes(expected_files['destination-only.mkv'])
+                before_inodes = {}
+                expected_retained = {}
+                expected_folders = set()
+                keep_folders = set()
+                parent = ''
+                flat = size in (4096,25000)
+                for number in range(size - 1):
+                    if not flat and number % 467 == 0:
+                        parent = f'group-{number:05d}'
+                        expected_folders.add(parent)
+                        (source / parent).mkdir()
+                        (target / parent).mkdir()
+                        continue
+                    leaf = f'clip-{number:06d}.mkv'
+                    relative = f'{parent}/{leaf}' if parent else leaf
+                    conflict = number % 11 == 0
+                    data = f'local verified entry {number}'.encode() if number % 4 == 0 else b''
+                    old = f'old destination member {number}'.encode()
+                    original = source / relative
+                    original.write_bytes(data)
+                    before_inodes[relative] = original.stat().st_ino
+                    if conflict:
+                        (target / relative).write_bytes(old)
+                    if conflict and kind == 'move':
+                        expected_files[relative] = old
+                        expected_retained[relative] = data
+                        if parent:
+                            keep_folders.add(parent)
+                    else:
+                        expected_files[relative] = data
+
+                def manifest(files, folders):
+                    entries = {path:{'kind':'directory'} for path in folders}
+                    entries.update({path:{'kind':'file','bytes':len(data),
+                                          'sha256':hashlib.sha256(data).hexdigest()} for path,data in files.items()})
+                    return entries
+
+                def inspect(directory):
+                    entries = {}
+                    if directory.exists():
+                        for path in directory.rglob('*'):
+                            name = path.relative_to(directory).as_posix()
+                            entry = path.lstat()
+                            if file_stat.S_ISDIR(entry.st_mode):
+                                entries[name] = {'kind':'directory'}
+                            else:
+                                self.assertTrue(file_stat.S_ISREG(entry.st_mode), name)
+                                data = path.read_bytes()
+                                entries[name] = {'kind':'file','bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()}
+                    return entries
+
+                started = time.monotonic()
+                policy = 'merge_overwrite' if kind == 'copy' else 'merge_skip'
+                job = self.prepare_large_merge(kind, source.name, target.name, policy)
+                prepared = self.finish(job['id'], 'awaiting_approval')
+                duration_prepare = time.monotonic() - started
+                self.assertEqual(prepared['total_entries'], size)
+                review = self.call('large-merge-review', job['id'], (size + 19)//20)
+                self.assertEqual(review['pages'], (size+19)//20)
+                started = time.monotonic()
+                self.approve_large_merge(job)
+                complete = self.finish(job['id'], 'completed' if kind == 'copy' else 'partially_completed')
+                duration_execute = time.monotonic() - started
+                self.assertEqual(complete['processed_entries'], size)
+                actual = inspect(target)
+                expected = manifest(expected_files, expected_folders)
+                self.assertEqual(actual, expected)
+                if kind == 'move':
+                    self.assertEqual(inspect(source), manifest(expected_retained, keep_folders))
+                    self.assertEqual(complete['committed_bytes'], 0)
+                    self.assertEqual(complete['moved_files'], len(before_inodes) - len(expected_retained))
+                else:
+                    self.assertEqual(complete['copied_files'], len(before_inodes))
+                    self.assertEqual(complete['committed_bytes'], sum(len(expected_files[path]) for path in before_inodes))
+                    self.assertEqual(complete['committed_bytes'], complete['verified_bytes'])
+                    self.assertEqual(inspect(source), manifest({path:expected_files[path] for path in before_inodes}, expected_folders))
+                for path, inode in before_inodes.items():
+                    if path not in expected_retained:
+                        self.assertEqual((target / path).stat().st_ino == inode, kind == 'move', path)
+                if OPTIONS.evidence:
+                    out = Path(OPTIONS.evidence).parent
+                    for label,record in [('expected',expected),('actual',actual)]:
+                        (out / f'merge-{kind}-{size}-{label}.json').write_text(json.dumps(record, sort_keys=True),encoding='utf-8')
+                self.evidence('large_merge_scale', kind=kind, policy=policy, entries=size,
+                    preparation_seconds=round(duration_prepare,3), execution_seconds=round(duration_execute,3),
+                    sha256=hashlib.sha256(json.dumps(actual,sort_keys=True).encode()).hexdigest(),
+                    **{key:complete.get(key) for key in ('peak_slice_ms','merge_manifest_bytes','merge_plan_bytes',
+                        'inventory_ms','merge_plan_ms','validation_ms','journal_ms','committed_bytes','verified_bytes',
+                        'metadata_bytes','moved_files','copied_files','replaced_files','skipped_files')})
+
+    def test_large_merge_recovery_and_stale_approval(self):
+        source = self.root / 'recovery-source'
+        target = self.root / 'recovery-target'
+        (source / 'nested').mkdir(parents=True)
+        (target / 'nested').mkdir(parents=True)
+        original = source / 'nested' / 'overwrite.mkv'
+        other = target / 'nested' / 'overwrite.mkv'
+        original.write_bytes(b'new payload')
+        other.write_bytes(b'old payload')
+        job = self.prepare_large_merge('move', source.name,target.name,'merge_overwrite')
+        self.crash(job['id'],'large_merge_inventory_page')
+        self.crash(job['id'],'large_merge_plan_page')
+        self.assertEqual(other.read_bytes(), b'old payload')
+        self.finish(job['id'],'awaiting_approval')
+        self.approve_large_merge(job)
+        self.crash(job['id'],'merge_before_replace')
+        self.assertEqual(other.read_bytes(), b'old payload')
+        self.crash(job['id'],'merge_after_publish')
+        self.assertEqual(original.read_bytes(), b'new payload')
+        self.assertEqual(other.read_bytes(), b'new payload')
+        self.crash(job['id'],'merge_after_source_removal')
+        self.finish(job['id'])
+        self.assertFalse(source.exists())
+        self.assertEqual(other.read_bytes(), b'new payload')
+
+        (source / 'nested').mkdir(parents=True)
+        original.write_bytes(b'ready payload')
+        job = self.prepare_large_merge('copy', source.name,target.name,'merge_overwrite')
+        self.finish(job['id'],'awaiting_approval')
+        self.approve_large_merge(job)
+        info = original.stat()
+        original.write_bytes(b'stale payload')
+        os.utime(original, ns=(info.st_atime_ns,info.st_mtime_ns))
+        self.finish(job['id'],'recovery_required')
+        self.assertEqual(other.read_bytes(), b'new payload')
+        self.assertEqual(original.read_bytes(), b'stale payload')
+        self.call('control',job['id'],'cancel')
+        self.finish(job['id'],'cancelled')
+        self.evidence('large_merge_recovery', source_preserved=True)
+
+    def test_large_merge_external_writer_and_disk_retry(self):
+        source = self.root / 'racing-source'
+        target = self.root / 'racing-target'
+        source.mkdir()
+        target.mkdir()
+        contents = b'authorized replacement data'
+        original = source / 'same.mkv'
+        destination = target / 'same.mkv'
+        original.write_bytes(contents)
+        destination.write_bytes(b'approved old content')
+        job = self.prepare_large_merge('copy',source.name,target.name,'merge_overwrite')
+        self.assertEqual(self.queue('move',source.name + '/same.mkv','other.mkv',rejected=True), 'destination_busy')
+        self.finish(job['id'],'awaiting_approval')
+        self.approve_large_merge(job)
+        injected = self.call('step',job['id'],4,'before_payload_sync',0,'fo_space')
+        self.assertEqual(injected['state'],'retry_wait',injected)
+        self.assertEqual(destination.read_bytes(),b'approved old content')
+        self.call('control',job['id'],'retry')
+        with subprocess.Popen(self.command('run-to-fault',job['id'],4,'large_merge_after_displace',0,'race'),
+                              env=self.h.env,cwd=transfer.ROOT,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as runner:
+            try:
+                deadline = time.monotonic() + 60
+                while not self.marker.exists() and runner.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.025)
+                self.assertTrue(self.marker.exists())
+                self.assertFalse(destination.exists())
+                destination.write_bytes(b'concurrent writer content')
+                self.marker.with_suffix('.resume').touch()
+                stdout,stderr = runner.communicate(timeout=45)
+                self.assertEqual(runner.returncode,0,stderr.decode(errors='replace'))
+                self.assertEqual(json.loads(stdout)['result']['state'],'recovery_required')
+            finally:
+                if runner.poll() is None:
+                    runner.kill()
+                    runner.communicate(timeout=15)
+        prior = self.h.state / 'file-manager' / 'durable' / 'staging' / (job['id'] + '.merge-prior')
+        self.assertEqual(prior.read_bytes(),b'approved old content')
+        self.assertEqual(destination.read_bytes(),b'concurrent writer content')
+        self.assertEqual(original.read_bytes(),contents)
+        destination.rename(self.root / 'preserved-competitor.mkv')
+        self.call('control',job['id'],'cancel')
+        self.finish(job['id'],'cancelled')
+        self.assertEqual(destination.read_bytes(),b'approved old content')
+        self.assertFalse(prior.exists())
+        self.assertEqual((self.root / 'preserved-competitor.mkv').read_bytes(),b'concurrent writer content')
+        self.evidence('large_merge_writer_and_space', own_copy_cancelled=True, competitor_preserved=True, old_destination_restored=True)
+
+    def test_large_merge_preview_expiry_type_conflict_and_pages(self):
+        source = self.root / 'review-source'
+        target = self.root / 'review-target'
+        source.mkdir()
+        target.mkdir()
+        (source / 'type.mkv').mkdir()
+        (target / 'type.mkv').write_bytes(b'protected type')
+        self.assertEqual(self.call('large-merge-prepare','copy','../review-source',target.name,
+                                   'merge_overwrite',secrets.token_hex(16),rejected=True),'invalid_path')
+        job = self.prepare_large_merge('copy',source.name,target.name,'merge_overwrite')
+        self.finish(job['id'],'awaiting_approval')
+        review = self.call('large-merge-review',job['id'])
+        self.assertEqual(review['summary']['conflict'],1)
+        self.assertIsNone(review['token'])
+        self.assertEqual(self.call('large-merge-approve',job['id'],'0'*64,'yes',rejected=True),'fm_merge_stale')
+        self.call('control',job['id'],'cancel')
+        self.finish(job['id'],'cancelled')
+        self.assertEqual((target / 'type.mkv').read_bytes(),b'protected type')
+
+        (source / 'type.mkv').rmdir()
+        (source / 'single.mkv').write_bytes(b'local fixture')
+        job = self.prepare_large_merge('copy',source.name,target.name,'merge_overwrite')
+        self.finish(job['id'],'awaiting_approval')
+        token = self.call('large-merge-review',job['id'])['token']
+        self.call('large-merge-expire',job['id'])
+        self.assertEqual(self.call('large-merge-approve',job['id'],token,'yes',rejected=True),'fm_merge_stale')
+        for _ in range(8):
+            result = self.call('step',job['id'],4)
+            if result and result['state'] == 'cancelled':
+                break
+        self.assertEqual(self.get(job['id'])['state'],'cancelled')
+        self.assertFalse((target / 'single.mkv').exists())
+
+        job = self.prepare_large_merge('copy',source.name,target.name,'merge_overwrite')
+        self.finish(job['id'],'awaiting_approval')
+        token = self.call('large-merge-review',job['id'])['token']
+        page = self.h.state / 'file-manager' / 'durable' / 'copy-pages' / job['id'] / 'merge-plan-0.json'
+        data = json.loads(page.read_bytes())
+        data['rows'][1]['row']['target'] = 'another.mkv'
+        page.write_bytes(json.dumps(data).encode())
+        self.assertEqual(self.call('large-merge-review',job['id'],rejected=True),'fm_queue_storage')
+        self.approve_large_merge_id(job['id'],token)
+        state = self.finish(job['id'],'recovery_required')
+        self.assertEqual(state['reason'],'fm_queue_storage')
+        self.assertFalse((target / 'single.mkv').exists())
+        self.assertFalse((target / 'another.mkv').exists())
+        self.evidence('large_merge_preview_safety', type_conflict=True, expired=True, tampered_plan=True)
+
+    def test_large_merge_path_reservations_case_and_capacity(self):
+        source = self.root / 'guarded-source'
+        target = self.root / 'guarded-target'
+        source.mkdir()
+        target.mkdir()
+        original = source / 'Alias.mkv'
+        other = target / 'alias.mkv'
+        original.write_bytes(b'approved source')
+        other.write_bytes(b'protected destination')
+        case_insensitive = (target / 'Alias.mkv').exists()
+
+        upload = self.call('reserve-upload', 'upload.mkv', source.name)
+        request = secrets.token_hex(16)
+        prepare = ('large-merge-prepare', 'copy', source.name, target.name, 'merge_skip', request)
+        self.assertEqual(self.call(*prepare, rejected=True), 'destination_busy')
+        self.call('cancel-upload', upload['id'])
+        job = self.call(*prepare)
+        self.finish(job['id'], 'awaiting_approval')
+        self.assertEqual(self.queue('move', source.name + '/Alias.mkv', 'other.mkv', rejected=True), 'destination_busy')
+        self.assertEqual(self.call('reserve-upload', 'new.mkv', target.name, rejected=True), 'destination_busy')
+        download = self.h.call('create_named', 'merge-conflict', self.h.origin + '/media.mkv', target.name, 'new.mkv')
+        self.assertEqual(download['error'], 'destination_busy')
+        self.approve_large_merge(job)
+        self.finish(job['id'], 'partially_completed' if case_insensitive else 'completed')
+        self.assertEqual(other.read_bytes(), b'protected destination')
+        self.assertEqual((target / 'Alias.mkv').read_bytes(),
+                         b'protected destination' if case_insensitive else b'approved source')
+
+        extra = source / 'alone.mkv'
+        extra.write_bytes(b'no publication before approval')
+        job = self.prepare_large_merge('copy', source.name, target.name, 'merge_overwrite')
+        failure = self.call('step', job['id'], 4, 'large_merge_plan_page', 0, 'fm_queue_storage')
+        self.assertEqual(failure['state'], 'recovery_required')
+        self.assertEqual(failure['reason'], 'fm_queue_storage')
+        self.assertFalse((target / extra.name).exists())
+        self.call('control', job['id'], 'cancel')
+        self.finish(job['id'], 'cancelled')
+        self.assertEqual(extra.read_bytes(), b'no publication before approval')
+
+        if os.name != 'nt':
+            sentinel = self.h.path / 'outside.mkv'
+            sentinel.write_bytes(b'outside the download tree')
+            (source / 'linked.mkv').symlink_to(sentinel)
+            job = self.prepare_large_merge('move', source.name, target.name, 'merge_keep_both')
+            failure = self.finish(job['id'], 'recovery_required')
+            self.assertEqual(failure['reason'], 'fm_protected')
+            self.assertTrue((source / 'linked.mkv').is_symlink())
+            self.assertFalse((target / 'linked.mkv').exists())
+            self.assertEqual(sentinel.read_bytes(), b'outside the download tree')
+        self.evidence('large_merge_paths_reservations', case_insensitive=case_insensitive,
+                      injected_journal_failure=True, source_link_rejected=os.name != 'nt',
+                      upload_downloader_file_manager_conflict=True)
+
+    def test_large_merge_source_removal_and_destination_change_after_approval(self):
+        for changed in ('remove-source', 'rewrite-destination'):
+            with self.subTest(changed=changed):
+                source = self.root / (changed + '-source')
+                target = self.root / (changed + '-target')
+                (source / 'nested').mkdir(parents=True)
+                (target / 'nested').mkdir(parents=True)
+                original = source / 'nested' / 'same.mkv'
+                destination = target / 'nested' / 'same.mkv'
+                original.write_bytes(b'source')
+                destination.write_bytes(b'before')
+                untouched = source / 'unrelated.mkv'
+                untouched.write_bytes(b'no partial publication')
+                job = self.prepare_large_merge('move', source.name, target.name, 'merge_overwrite')
+                self.finish(job['id'], 'awaiting_approval')
+                self.approve_large_merge(job)
+                if changed == 'remove-source':
+                    original.unlink()
+                else:
+                    stamp = destination.stat()
+                    destination.write_bytes(b'edited')
+                    os.utime(destination, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                self.finish(job['id'], 'recovery_required')
+                self.assertEqual(destination.read_bytes(), b'before' if changed == 'remove-source' else b'edited')
+                self.assertEqual(untouched.read_bytes(), b'no partial publication')
+                self.assertFalse((target / untouched.name).exists())
+                if changed != 'remove-source':
+                    self.assertEqual(original.read_bytes(), b'source')
+                self.evidence('large_merge_stale_input', changed=changed, mutation_blocked=True)
+
+    def test_upgrade_preserves_mission071_pending_and_trash(self):
+        if not OPTIONS.baseline_root:
+            self.skipTest('Pass the exact Mission 07.1 baseline checkout')
+        old = Path(OPTIONS.baseline_root).resolve(strict=True)
+
+        def prior(*args):
+            result = subprocess.run([transfer.PHP, str(old / 'tests/file_operations_driver.php'), str(old), *args],
+                                    cwd=old, env=self.h.env, capture_output=True, timeout=50)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+            return json.loads(result.stdout)['result']
+
+        (self.root / 'queued.mkv').write_bytes(b'old queued copy')
+        (self.root / 'trash.mkv').write_bytes(b'old restorable content')
+        pending = prior('enqueue','copy','queued.mkv','copy.mkv')
+        prior('control',pending['id'],'pause')
+        trashed = prior('enqueue','trash','trash.mkv')
+        self.assertEqual(prior('run-batch',trashed['id'],'4')['state'],'completed')
+        self.assertEqual(self.get(pending['id'])['state'],'paused')
+        self.assertEqual(self.trash(trashed['id'])['source'],'trash.mkv')
+        self.call('control',pending['id'],'resume')
+        self.finish(pending['id'])
+        restored = self.queue('restore',trash=trashed['id'])
+        self.finish(restored['id'])
+        self.assertEqual((self.root / 'copy.mkv').read_bytes(),b'old queued copy')
+        self.assertEqual((self.root / 'trash.mkv').read_bytes(),b'old restorable content')
+        self.evidence('mission071_upgrade', copy_resumed=True, existing_trash_restored=True)
 
     def test_interrupted_first_initialization_can_be_completed(self):
         private = self.h.state / 'file-manager'
@@ -1174,6 +1597,7 @@ if __name__ == '__main__':
     parser.add_argument('--scratch', default=tempfile.gettempdir())
     parser.add_argument('--size', default=200 * transfer.MIB, type=int,
                         help='physical fixture bytes for local and loopback tests, default 200 MiB')
+    parser.add_argument('--baseline-root')
     parser.add_argument('--evidence', help='append successful JSON evidence records to this file')
     OPTIONS, tests = parser.parse_known_args()
     if OPTIONS.size < 4 * transfer.MIB or OPTIONS.size % (4 * transfer.MIB):

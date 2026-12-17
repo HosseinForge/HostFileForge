@@ -20,7 +20,9 @@ $requested = request_string($_POST, 'action');
 $advanced = $requested === 'mkdir' || str_starts_with($requested, 'bulk_');
 $mode = request_string($_POST, 'run_mode');
 $policy = request_string($_POST, 'conflict_policy') ?: 'abort';
-$preview = request_string($_POST, 'merge_preview') === '1';
+$previewMode = request_string($_POST, 'merge_preview');
+$backgroundPreview = $previewMode === 'background';
+$preview = $previewMode === '1' || $backgroundPreview;
 $durable = request_string($_POST, 'durable_batch') === '1' && str_starts_with($requested, 'bulk_');
 $queued = $durable || in_array($requested, ['delete', 'bulk_delete'], true)
     || (($mode === 'background' || $policy !== 'abort' || $preview)
@@ -62,7 +64,7 @@ try {
             $seen[$key] = true;
         }
     }
-    if (isset($_POST['durable_batch']) && !$durable) {
+    if ((isset($_POST['durable_batch']) && !$durable) || ($previewMode !== '' && !$preview)) {
         throw new JobError('fm_input', t('پارامترهای درخواست معتبر نیستند.'), 400);
     }
     $current = safeRelativePathFromRequest('current_path');
@@ -86,7 +88,7 @@ try {
         $result = $operations->createDirectory($name === '' || $parent === '' ? $name : $parent . '/' . $name);
     } elseif (str_starts_with($action, 'bulk_')) {
         $result = FileManagerBatch::run($action, request_string($_POST, 'items'),
-            safeRelativePathFromRequest('target_path'), $csrf, $queued, $requestId, $policy, $preview, $durable);
+            safeRelativePathFromRequest('target_path'), $csrf, $queued, $requestId, $policy, $preview, $durable, $backgroundPreview);
     } else {
         $source = safeRelativePathFromRequest('item_path');
         $base = basename($source);
@@ -101,7 +103,8 @@ try {
             if ($destination === null) {
                 throw new JobError('fm_conflict_policy', 'سیاست تعارض برای این عملیات معتبر نیست.', 422);
             }
-            $result = ['status' => 'preview'] + FileOperationQueue::preview($action, $source, $destination, $policy, $csrf)
+            $result = ['status' => 'preview'] + FileOperationQueue::preview($action, $source, $destination, $policy, $csrf,
+                    $requestId === '' ? null : $requestId, $guard, $backgroundPreview)
                 + ['message' => t('پیش‌نمایش تعارض')];
         } elseif ($queued) {
             $job = FileOperationQueue::enqueue($action === 'delete' ? 'trash' : $action, $source, $destination,

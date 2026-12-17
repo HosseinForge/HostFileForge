@@ -180,7 +180,7 @@ class FixtureServer(http.server.ThreadingHTTPServer):
 
 class Harness:
     def __init__(self):
-        base = Path(OPTIONS.scratch).resolve(strict=True)
+        base = Path(os.environ.get('HFF_TEST_SCRATCH', OPTIONS.scratch)).resolve(strict=True)
         self.temp = tempfile.TemporaryDirectory(prefix="filmbaz-test-", dir=base)
         self.path = Path(self.temp.name).resolve()
         if self.path.parent != base:

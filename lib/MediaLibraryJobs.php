@@ -445,7 +445,7 @@ final class MediaLibraryJobs
     {
         $detail = FileOperationStore::detail($root, $operation['id']);
         $plan = $detail['merge'];
-        $progress = FileOperationStore::mergeProgress($root, $operation['id'], $plan);
+        $progress = FileOperationStore::mergeProgress($root, $operation['id'], count($plan['rows']));
         foreach ($detail['snapshot']['entries'] as $index => $entry) {
             if ($index >= $progress['index']) {
                 break;

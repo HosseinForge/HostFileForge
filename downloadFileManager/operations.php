@@ -16,13 +16,15 @@ const QUEUE_TYPES = [
 const QUEUE_STATES = [
     'pending'=>'در انتظار', 'queued'=>'در صف', 'scanning'=>'در حال بررسی فایل‌ها', 'running'=>'در حال اجرا',
     'verifying'=>'در حال راستی‌آزمایی', 'finalizing'=>'در حال پایان دادن', 'retry_wait'=>'در انتظار تلاش مجدد',
-    'paused'=>'مکث‌شده', 'interrupted'=>'متوقف‌شده', 'completed'=>'تکمیل‌شده',
+    'paused'=>'مکث‌شده', 'awaiting_approval'=>'fm.mergeApproval', 'interrupted'=>'متوقف‌شده', 'completed'=>'تکمیل‌شده',
     'partially_completed'=>'تکمیل جزئی', 'failed'=>'ناموفق', 'recovery_required'=>'نیازمند بازیابی',
     'cancelled'=>'لغوشده', 'skipped'=>'fm.batchSkipped', 'processing'=>'در حال اجرا',
 ];
 const QUEUE_PHASES = [
     'prepare'=>'آماده‌سازی', 'inventory'=>'فهرست‌برداری', 'scan_move'=>'فهرست‌برداری', 'scan_copy'=>'فهرست‌برداری',
     'transfer_copy'=>'انتقال و راستی‌آزمایی داده', 'validate_copy'=>'transfer.validating', 'transfer'=>'انتقال و راستی‌آزمایی داده',
+    'merge_scan'=>'فهرست‌برداری', 'merge_plan'=>'fm.mergePlanning', 'merge_approval'=>'fm.mergeApproval',
+    'merge_validate'=>'transfer.validating', 'merge_cleanup'=>'پاک‌سازی موقت',
     'validate_move'=>'transfer.validating', 'merge'=>'transfer.merging', 'verifying'=>'در حال راستی‌آزمایی',
     'ready'=>'آمادهٔ انتشار', 'publishing'=>'در حال انتشار', 'published'=>'منتشرشده',
     'removing_source'=>'در حال برداشتن مبدأ', 'history'=>'ثبت تاریخچه',
@@ -32,7 +34,7 @@ const QUEUE_FILTERS = [
     'all'=>['همهٔ عملیات', []],
     'running'=>['در حال اجرا', ['scanning','running','verifying','finalizing']],
     'queued'=>['در صف', ['pending','queued','retry_wait']],
-    'paused'=>['مکث‌شده', ['paused']],
+    'paused'=>['مکث‌شده', ['paused','awaiting_approval']],
     'completed'=>['تکمیل‌شده', ['completed']],
     'partial'=>['تکمیل جزئی', ['partially_completed']],
     'failed'=>['transfer.failedOrPartial', ['failed','partially_completed']],
@@ -46,7 +48,8 @@ const QUEUE_REPORT_FIELDS = [
     'copy_ms','verify_ms','fsync_ms','journal_ms','lock_ms','peak_memory_bytes',
     'conflict_policy','metadata_bytes','processed_entries','remaining_entries','merged_directories',
     'replaced_files','skipped_files','renamed_conflicts','type_conflicts',
-    'inventory_entries','validation_entries','total_entries',
+    'inventory_entries','validation_entries','total_entries','merge_planned','merge_plan_ms',
+    'merge_manifest_bytes','merge_plan_bytes','copied_files','moved_files','peak_slice_ms',
 ];
 
 $method = request_string($_SERVER, 'REQUEST_METHOD');
@@ -94,6 +97,11 @@ try {
                 : (!empty($job['pause_requested']) ? t('transfer.pausePending')
                     : t('درخواست ثبت شد. وضعیت کنونی: ') . fmQueueState($job['state']));
             fmQueueRedirect('jobs', ['message'=>$statusMessage], $id);
+        }
+        if ($command === 'approve_merge') {
+            FileOperationQueue::approveMerge(fmQueueId($id), $csrf, request_string($_POST, 'approval_token'),
+                request_string($_POST, 'confirm_replace') === 'yes');
+            fmQueueRedirect('jobs', ['message'=>t('fm.mergeValidating')], $id);
         }
         if ($command === 'step') {
             $job = FileOperationQueue::step($id === '' ? null : fmQueueId($id), microtime(true) + 2.0);
@@ -282,7 +290,7 @@ if ($tab === 'jobs' && $method === 'GET' && request_string($_GET, 'view') === 'l
 function fmQueueValidatePost(): void
 {
     $keys = ['csrf','command','job_id','retention_days','enable_expiry','trash_ids','request_id','signature',
-        'alternate_target','restore_target'];
+        'alternate_target','restore_target','approval_token','confirm_replace'];
     if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 16000) {
         throw new JobError('queue_input', t('اندازهٔ درخواست از حد مجاز بیشتر است.'), 413);
     }
@@ -450,14 +458,19 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
     $lastError = $job['reason'] ?? null;
     if ($lastError === 'fm_directory_noreplace') {
         $lastError = t(FileManagerOperations::DIRECTORY_PUBLICATION_UNAVAILABLE);
+    } elseif ($lastError === 'fm_merge_stale') {
+        $lastError = t(DirectoryMergePlan::STALE);
+    } elseif ($lastError === 'fm_merge_expired') {
+        $lastError = t('fm.mergeExpired');
     } elseif ($lastError === 'fm_merge_changed') {
         $lastError = t('مسیر یا هویت یکی از اعضای ادغام تغییر کرده و به بررسی نیاز دارد.');
     }
     $title = t(QUEUE_TYPES[$job['type']] ?? 'عملیات فایل');
     $canStep = in_array($state, ['queued','running','retry_wait'], true);
     $pending = $job['pending_command'] ?? (!empty($job['cancel_requested']) ? 'cancel' : null);
-    $canCancel = in_array($state, ['queued','running','retry_wait','paused','recovery_required'], true)
-        && in_array($phase, ['prepare','inventory','scan_move','scan_copy','transfer_copy','validate_copy','transfer','ready','merge'], true) && $pending !== 'cancel';
+    $canCancel = in_array($state, ['queued','running','retry_wait','paused','recovery_required','awaiting_approval'], true)
+        && in_array($phase, ['prepare','inventory','scan_move','scan_copy','transfer_copy','validate_copy','transfer','ready','merge',
+            'merge_scan','merge_plan','merge_approval','merge_validate'], true) && $pending !== 'cancel';
     ?>
     <article class="queue-card transfer-record" data-queue-id="<?= e($id) ?>" data-state="<?= e($state) ?>" data-phase="<?= e($phase) ?>"
              data-bytes="<?= $processed ?>" data-total="<?= $total ?>" data-rate-bytes="<?= $rateBytes ?>">
@@ -549,6 +562,16 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
                 <p><a href="library.php?<?= e(buildQuery(['undo' => $id])) ?>"><?= th('بررسی بازگردانی انتقال') ?></a></p>
             <?php endif; ?>
         </details>
+        <?php if ($job['large_merge'] ?? false): ?>
+            <dl class="queue-metrics">
+                <?php foreach (['inventory_entries'=>'اعضای فهرست‌شده','merge_planned'=>'fm.mergePlanned',
+                    'validation_entries'=>'transfer.validatedEntries','processed_entries'=>'اعضای بررسی‌شده',
+                    'copied_files'=>'fm.mergeCopied','moved_files'=>'fm.mergeMoved','total_entries'=>'fm.mergeEntries'] as $metric=>$label): ?>
+                    <?php if (isset($job[$metric])): ?><div><dt><?= th($label) ?></dt><dd><?= I18n::number($job[$metric]) ?></dd></div><?php endif; ?>
+                <?php endforeach; ?>
+            </dl>
+            <?php if ($detailed && $state === 'awaiting_approval') fmQueueMergeReview($id, $csrf); ?>
+        <?php endif; ?>
         <?php $batch = $detailed && $job['type'] === 'bulk' ? fmQueueBatch($id) : null; ?>
         <div class="transfer-controls">
             <?php if ($canStep): ?>
@@ -566,6 +589,59 @@ function fmQueueJob(array $job, string $csrf, bool $detailed): void
             <?php if ($canCancel): ?><?php fmQueueControl('cancel', t($job['type'] === 'bulk' ? 'fm.batchCancel' : 'لغو'), $csrf, $id, $source ?? $title); ?><?php endif; ?>
         </div>
     </article>
+    <?php
+}
+
+function fmQueueMergeReview(string $id, string $csrf): void
+{
+    $input = request_string($_GET, 'merge_page');
+    $page = preg_match('/\A[0-9]{1,5}\z/D', $input) === 1 ? max(1, (int)$input) : 1;
+    try {
+        $review = FileOperationQueue::mergeReview($id, $csrf, $page);
+    } catch (JobError $failure) {
+        ?><p class="queue-error"><?= th($failure->getMessage()) ?></p><?php
+        return;
+    }
+    $summary = $review['summary'];
+    $labels = ['merge'=>'transfer.mergedFolders','mkdir'=>'fm.mergeNewFolders','add'=>'fm.mergeNewFiles',
+        'replace'=>'transfer.replacedFiles','skip'=>'transfer.skippedFiles','keep'=>'transfer.renamedConflicts',
+        'conflict'=>'تعارض نوع عضو'];
+    ?>
+    <section aria-label="<?= th('fm.mergeApproval') ?>">
+        <h3><?= th('fm.mergeApproval') ?></h3>
+        <dl class="queue-metrics">
+        <?php foreach ($labels as $key=>$label): ?>
+            <div><dt><?= th($label) ?></dt><dd><?= I18n::number($summary[$key]) ?></dd></div>
+        <?php endforeach; ?>
+        </dl>
+        <p><?= th('fm.mergeReviewExpiry') ?> <time datetime="<?= e(gmdate('c',$review['expires'])) ?>"><?= e(gmdate('H:i', $review['expires'])) ?> UTC</time></p>
+        <ul class="queue-paths">
+            <?php foreach ($review['rows'] as $item): ?>
+                <li><bdi><?= e($item['source'] === '' ? '.' : $item['source']) ?></bdi>
+                    · <?= th($labels[$item['action']]) ?>
+                    <?php if ($item['source'] !== $item['target']): ?><div><bdi><?= e($item['target']) ?></bdi></div><?php endif; ?>
+                </li>
+            <?php endforeach; ?>
+        </ul>
+        <nav class="transfer-controls" aria-label="<?= th('صفحه‌بندی') ?>">
+            <?php if ($review['page'] > 1): ?><a href="<?= e(fmQueueUrl(['job'=>$id,'merge_page'=>$review['page']-1])) ?>"><?= th('قبلی') ?></a><?php endif; ?>
+            <span><?= I18n::number($review['page']) ?> / <?= I18n::number($review['pages']) ?></span>
+            <?php if ($review['page'] < $review['pages']): ?><a href="<?= e(fmQueueUrl(['job'=>$id,'merge_page'=>$review['page']+1])) ?>"><?= th('بعدی') ?></a><?php endif; ?>
+        </nav>
+        <?php if ($summary['conflict'] === 0): ?>
+            <form method="post" class="transfer-controls">
+                <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
+                <input type="hidden" name="job_id" value="<?= e($id) ?>">
+                <input type="hidden" name="approval_token" value="<?= e($review['token']) ?>">
+                <?php if ($summary['replace'] > 0): ?>
+                    <label><input type="checkbox" name="confirm_replace" value="yes" required> <?= th('fm.confirmReplace') ?></label>
+                <?php endif; ?>
+                <button class="transfer-button" type="submit" name="command" value="approve_merge"><?= th('fm.mergeApprove') ?></button>
+            </form>
+        <?php else: ?>
+            <p class="queue-error"><?= th('fm.mergeResolveTypes') ?></p>
+        <?php endif; ?>
+    </section>
     <?php
 }
 
