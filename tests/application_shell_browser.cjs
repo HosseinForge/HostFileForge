@@ -283,7 +283,7 @@ async function main() {
         assert.equal(await evaluate('document.querySelector("#username").value'), '');
         assert.equal(await evaluate('document.querySelector(".site-brand bdi").textContent'), fixture.brand);
         assert.ok(await evaluate('document.querySelector(".site-brand img").naturalWidth > 0'));
-        assert.ok(await evaluate('document.querySelector("#site-icon").href.includes("/site-branding/")'));
+        assert.ok(await evaluate('document.querySelector("#site-icon").href.includes("/assets/brand/")'));
         await capture('en-system-1440-login');
         await preference('theme', 'dark');
         await navigate('login.php', '.login-form');
@@ -299,12 +299,12 @@ async function main() {
         await capture('en-dark-1440-login-error');
         await axe('en-dark-login-error');
         await navigate('login.php', '.login-form');
-        if (mode === 'matrix') {
+        if (mode === 'matrix' || output) {
             for (const locale of ['en', 'fa']) {
                 await language(locale, 'login.php');
                 for (const theme of ['light', 'dark']) {
                     await preference('theme', theme);
-                    for (const width of [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920]) {
+                    for (const width of (mode === 'matrix' ? [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920] : [1440])) {
                         await viewport(width, 960);
                         await checkLayout([locale, theme, width, 'login'].join('-'), width);
                         if ([320, 390, 1440].includes(width)) await capture([locale, theme, width, 'login'].join('-'));

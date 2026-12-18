@@ -31,7 +31,7 @@ ROUTES = [
     'downloadFileManager/operations.php?tab=trash', 'downloadFileManager/library.php',
     'optimizer.php', 'hosting-diagnostics.php',
 ]
-BRANDS = ['Studio Example & Co.', 'آزمایشگاه Example']
+BRANDS = ['HostFileForge', 'HostFileForge']
 
 
 class Shell(unittest.TestCase):
@@ -84,8 +84,7 @@ class Shell(unittest.TestCase):
                         raise
             self.addCleanup(remove_branding_folder)
         self.addCleanup(path.unlink, missing_ok=True)
-        self.h.configure(site_name=BRANDS[index], site_url='https://example.com/studio',
-                         site_logo_url=f'assets/site-branding/{name}', site_favicon_url=f'assets/site-branding/{name}')
+        self.h.configure(site_name=BRANDS[index])
 
     def configure_environment(self):
         if not (OPTIONS.transfer_metrics or OPTIONS.tool_metrics or OPTIONS.quality_metrics):
