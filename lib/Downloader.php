@@ -397,19 +397,32 @@ final class Downloader
     {
         $url = $this->http->normalizeUrl($url);
         $name = '';
-        $this->http->request($url, microtime(true) + FILMBAZ['connect_seconds'],
-            static function (int $status, array $headers, string $effectiveUrl) use (&$name): bool {
+        $effective = $url;
+        $deadline = microtime(true) + FILMBAZ['connect_seconds'];
+        $headersOnly = static function (int $status, array $headers, string $effectiveUrl) use (&$name, &$effective): bool {
+                $effective = $effectiveUrl;
                 $disposition = HttpClient::single($headers, 'content-disposition') ?? '';
-                if ($status < 300 && preg_match("/filename\\*\\s*=\\s*UTF-8'[^']*'([^;]+)/i", $disposition, $match)) {
-                    $name = rawurldecode(trim($match[1]));
-                } elseif ($status < 300 && preg_match('/filename\s*=\s*(?:"([^"]+)"|([^;]+))/i', $disposition, $match)) {
-                    $name = trim($match[1] !== '' ? $match[1] : $match[2]);
-                } else {
-                    $name = rawurldecode(basename((string)parse_url($effectiveUrl, PHP_URL_PATH)));
+                if ($status >= 200 && $status < 300) {
+                    if (preg_match("/filename\\*\\s*=\\s*UTF-8'[^']*'([^;]+)/i", $disposition, $match)) {
+                        $candidate = rawurldecode(trim($match[1]));
+                    } elseif (preg_match('/filename\s*=\s*(?:"([^"]+)"|([^;]+))/i', $disposition, $match)) {
+                        $candidate = trim($match[1] !== '' ? $match[1] : $match[2]);
+                    }
+                    if (isset($candidate) && valid_media_name($candidate)) {
+                        $name = $candidate;
+                    }
                 }
-                return true;
-            }, static fn() => false, static fn() => false, head: true);
-        return valid_media_name($name) ? $name : '';
+                return false; // Stop at the headers; never accept a response body.
+            };
+        $this->http->request($url, $deadline, $headersOnly, static fn() => false, static fn() => false, head: true);
+        if ($name === '' && microtime(true) < $deadline) {
+            $this->http->request($url, $deadline, $headersOnly, static fn() => false, static fn() => false, range: [0, 0]);
+        }
+        if ($name !== '') {
+            return $name;
+        }
+        $fallback = rawurldecode(basename((string)parse_url($effective, PHP_URL_PATH)));
+        return valid_media_name($fallback) ? $fallback : '';
     }
 
     private function transfer(array &$job, string $final, float $started, ?float $workerDeadline = null): void

@@ -2,6 +2,7 @@
 
 ## 0.9.0-beta.2 — development
 
+- Try a bounded header-only ranged request when HEAD does not provide a valid filename; retain URL fallback and destination safety checks.
 - Add resumable preparation, review and execution of queued recursive directory merges; keep the prior destination available for recovery during queued replacement.
 - Add paged large-directory traversal, durable batches of up to 200 selections and streamed copy to a new directory.
 - Report the direct-copy time budget accurately and guide users toward queued execution when appropriate.

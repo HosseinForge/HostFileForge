@@ -48,7 +48,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):
         with self.server.guard:
             self.server.head_count += 1
-        if self.path in ("/redirect", "/relay"):
+        if self.path == '/filename-head':
+            self.reply(200, [('Content-Disposition', 'attachment; filename="from-head.mkv"'), ('Content-Length', 0)])
+        elif self.path in ("/redirect", "/relay"):
             self.reply(302, [("Location", "/relay" if self.path == "/redirect" else "media.mkv"), ("Content-Length", 0)])
         elif self.path == "/legacy":
             self.reply(200, [("Content-Type", "application/octet-stream"), ("Content-Length", self.server.source.stat().st_size)])
@@ -58,6 +60,25 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         route = urllib.parse.urlsplit(self.path).path
         server = self.server
+        if route == '/filename-header-only':
+            with server.guard:
+                server.get_count += 1
+                server.range_count += int(self.headers.get('Range') == 'bytes=0-0')
+            self.reply(206, [('Content-Disposition', 'attachment; filename="synthetic-video.mkv"'),
+                             ('Content-Range', 'bytes 0-0/1024'), ('Content-Length', 1)])
+            try:
+                self.wfile.write(b'x')
+                with server.guard:
+                    server.bytes_sent += 1
+            except (BrokenPipeError, OSError):
+                pass
+            return
+        if route == '/safe-name.mkv':
+            with server.guard:
+                server.get_count += 1
+            self.reply(200, [('Content-Disposition', 'attachment; filename="malicious.php"'),
+                             ('Content-Length', 0)])
+            return
         with server.guard:
             server.get_count += 1
             server.range_count += int(self.headers.get("Range") is not None)
@@ -332,6 +353,34 @@ class TransferTest(unittest.TestCase):
         self.assertEqual((self.h.downloads / f"{uid}.mkv").stat().st_size, size)
         self.assertEqual(digest(self.h.downloads / f"{uid}.mkv"), expected)
         self.assertFalse((self.h.downloads / f"{uid}.mkv.part").exists())
+
+    def test_filename_from_get_headers_when_head_rejected(self):
+        result = self.h.call('filename', '-', self.h.origin + '/filename-header-only')
+        self.assertEqual(result['filename'], 'synthetic-video.mkv')
+        self.assertEqual(self.s.head_count, 1)
+        self.assertEqual(self.s.get_count, 1)
+        self.assertEqual(self.s.range_count, 1)
+        self.assertLessEqual(self.s.bytes_sent, 1)
+
+    def test_filename_from_head_without_get(self):
+        result = self.h.call('filename', '-', self.h.origin + '/filename-head')
+        self.assertEqual(result['filename'], 'from-head.mkv')
+        self.assertEqual(self.s.get_count, 0)
+
+    def test_filename_fallback_and_ambiguous_path(self):
+        self.h.source(1024)
+        self.assertEqual(self.h.call('filename', '-', self.h.origin + '/sample.mkv')['filename'], 'sample.mkv')
+        self.assertEqual(self.h.call('filename', '-', self.h.origin + '/123456')['filename'], '')
+
+    def test_filename_rejects_unsafe_header_and_uses_safe_url(self):
+        result = self.h.call('filename', '-', self.h.origin + '/safe-name.mkv')
+        self.assertEqual(result['filename'], 'safe-name.mkv')
+
+    def test_filename_keeps_private_destination_and_redirect_blocked(self):
+        for source in ('http://127.0.0.1/secret.mkv', self.h.origin + '/protected-redirect'):
+            with self.subTest(source=source):
+                result = self.h.call('filename', '-', source)
+                self.assertEqual(result['error'], 'blocked_destination')
 
     def test_disconnect_matrix(self):
         size = 10 * MIB

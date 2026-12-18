@@ -81,6 +81,7 @@ jobs:
           node tests/hash_vectors.js
       - name: Loopback transfer and directory operations
         run: |
+          python tests/transfer.py TransferTest.test_filename_from_get_headers_when_head_rejected TransferTest.test_filename_from_head_without_get TransferTest.test_filename_fallback_and_ambiguous_path TransferTest.test_filename_rejects_unsafe_header_and_uses_safe_url TransferTest.test_filename_keeps_private_destination_and_redirect_blocked TransferTest.test_head_redirect_and_ignored_range TransferTest.test_policy_checks
           python tests/browser.py BrowserTest.test_fresh_storage_installation BrowserTest.test_directory_publication_web_worker_and_error_message BrowserTest.test_hosting_diagnostics_exports_and_probes
           python tests/browser.py BrowserTest.test_batch_merge_preview_and_confirmation
           python tests/file_operations_persistent.py DurableOperations.test_large_merge_policies DurableOperations.test_large_merge_path_reservations_case_and_capacity

@@ -199,8 +199,13 @@ async function workflows(ui,fixture) {
         await gateDownload();
         await tap('#newDownload');
         await chooseFolder('#downloadPicker',target);
+        await field('#url',fixture.origin + '/filename-header-only');
+        await eventually(() => evaluate('document.querySelector("#file_name").value === "synthetic-video.mkv"'),
+            'Filename from GET response headers after HEAD rejection');
         await field('#file_name','mobile-remote-' + width + '.mkv');
         await field('#url',fixture.origin + '/media.mkv');
+        await new Promise(resolve => setTimeout(resolve, 800));
+        assert.equal(await evaluate('document.querySelector("#file_name").value'), 'mobile-remote-' + width + '.mkv');
         await field('#sha256',fixture.sha);
         await capture('download-create-' + width);
         await tap('#submitBtn');
