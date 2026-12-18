@@ -6,6 +6,7 @@ permissions:
 jobs:
   filename:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -16,5 +17,14 @@ jobs:
           extensions: curl, fileinfo, zip
           coverage: none
           tools: none
-      - name: Filename lookup on local fixture
-        run: python tests/transfer.py TransferTest.test_filename_from_get_headers_when_head_rejected
+      - name: Filename lookup on local fixtures
+        run: |
+          php -l lib/Downloader.php
+          python tests/transfer.py TransferTest.test_filename_from_get_headers_when_head_rejected TransferTest.test_filename_from_head_without_get TransferTest.test_filename_fallback_and_ambiguous_path TransferTest.test_filename_rejects_unsafe_header_and_uses_safe_url TransferTest.test_head_redirect_and_ignored_range
+      - name: Browser filename and touch workflow
+        env:
+          HFF_TEST_CHROME_NO_SANDBOX: '1'
+        run: |
+          browser=$(command -v google-chrome || command -v chromium)
+          test -x "$browser"
+          python tests/application_shell.py --chrome "$browser" --transfers-only Shell.test_browser
