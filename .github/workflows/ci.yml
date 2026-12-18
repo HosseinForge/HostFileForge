@@ -1,245 +1,81 @@
-name: HostFileForge checks
-
+name: Publish verified beta prerelease
 on:
   push:
-  pull_request:
-  workflow_dispatch:
-
 permissions:
-  contents: read
-
+  contents: write
+  actions: read
 jobs:
-  validation:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        php: ['8.3', '8.4', '8.5']
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && matrix.php == '8.3' && 70 || 28 }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Record Linux network baseline
-        if: runner.os == 'Linux'
-        run: awk '$1 ~ /:/ && $1 != "lo:" {rx += $2} END {printf "%.0f\n",rx}' /proc/net/dev > "$RUNNER_TEMP/hff-rx-start"
-      - name: Record Windows network baseline
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $received = (Get-NetAdapterStatistics | Measure-Object ReceivedBytes -Sum).Sum
-          Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'hff-rx-start') -Value ([long]$received)
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify the preinstalled Windows PHP series
-        if: runner.os == 'Windows' && matrix.php == '8.5'
-        run: |
-          php -r 'exit(PHP_MAJOR_VERSION === 8 && PHP_MINOR_VERSION === 5 ? 0 : 1);'
-          if [ "$(php -r 'echo PHP_ZTS;')" = "1" ]; then
-            echo "PHPTS=ts" >> "$GITHUB_ENV"
-          fi
-      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
-        with:
-          php-version: ${{ matrix.php }}
-          extensions: curl, fileinfo, zip, ffi
-          ini-values: ffi.enable=true
-          tools: none
-          coverage: none
-      - name: Prepare mission test workspace
-        run: |
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          scratch = Path(os.environ["RUNNER_TEMP"]) / "hostfileforge-m72"
-          scratch.mkdir(exist_ok=True)
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
-              environment.write(f"HFF_TEST_SCRATCH={scratch}\n")
-          PY
-      - name: PHP and JavaScript syntax
-        run: |
-          python - <<'PY'
-          import subprocess
-          for tool, option, paths in (('php', '-l', ('*.php',)), ('node', '--check', ('*.js', '*.cjs'))):
-              files = subprocess.check_output(['git', 'ls-files', '-z', *paths]).decode().split('\0')
-              for file in filter(None, files):
-                  subprocess.run([tool, option, file], check=True)
-          PY
-      - name: PHPStan 2.1.56 Level 3
-        if: runner.os == 'Linux' && matrix.php == '8.3'
-        run: |
-          phar="$RUNNER_TEMP/hff-phpstan.phar"
-          curl --proto '=https' --fail --silent --show-error --location --max-filesize 27000000 \
-            --output "$phar" https://github.com/phpstan/phpstan/releases/download/2.1.56/phpstan.phar
-          printf 'd9d42305ea80cd33cd4c3fb2699b5a3a563d9cf65b4320107071facf4201a294  %s\n' "$phar" | sha256sum --check
-          php "$phar" analyse --level=3 --no-progress lib bootstrap.php config.php login.php dashboard.php locale.php downloadFileManager worker.php hosting-diagnostics.php api.php logout.php optimizer.php remote-downloader.php templates tools/setup-password.php
-      - name: Locale parity, configuration and security regression
-        run: |
-          python tests/mission07.py Configuration Localization.test_preferences_and_authentication_rotation Localization.test_invalid_cookie_and_fail_closed EnvironmentWeb.test_web_cli_and_environment_exclusion
-          python tests/branding.py
-          node tests/hash_vectors.js
-      - name: Loopback transfer and directory operations
-        run: |
-          python tests/browser.py BrowserTest.test_fresh_storage_installation BrowserTest.test_directory_publication_web_worker_and_error_message BrowserTest.test_hosting_diagnostics_exports_and_probes
-          python tests/browser.py BrowserTest.test_batch_merge_preview_and_confirmation
-          python tests/file_operations_persistent.py DurableOperations.test_large_merge_policies DurableOperations.test_large_merge_path_reservations_case_and_capacity
-          python tests/file_operations_persistent.py DurableOperations.test_persistent_directory_copy_move_trash_restore DurableOperations.test_metadata_move_and_restart_after_publication DurableOperations.test_directory_conflict_during_publication
-      - name: FFI directory publication
-        run: python tests/file_operations_persistent.py DurableOperations.test_directory_publication_without_replacement DurableOperations.test_linux_disabled_ffi_stops_directory_copy_before_transfer
-      - name: Linux helper with FFI unavailable
-        if: runner.os == 'Linux'
-        run: bash tests/directory_helper_container.sh
-      - name: Linux directory operations with PHP only
-        if: runner.os == 'Linux'
-        run: |
-          wrapper=$(mktemp -d)
-          real_php=$(command -v php)
-          printf '#!/usr/bin/env bash\nexec %q -d ffi.enable=false -d memory_limit=128M -d disable_functions=proc_open,exec,shell_exec,system,passthru,popen "$@"\n' "$real_php" > "$wrapper/php"
-          chmod 700 "$wrapper/php"
-          export PATH="$wrapper:$PATH" TEST_PHP="$wrapper/php" HOSTFILEFORGE_DIRECTORY_MODE=standard HFF_TEST_PHP_ONLY=1
-          php -r 'if (PHP_INT_SIZE !== 8 || ini_get("memory_limit") !== "128M") exit(1); if (function_exists("proc_open") || function_exists("exec") || function_exists("shell_exec") || function_exists("system") || function_exists("passthru") || function_exists("popen")) exit(1); try { FFI::cdef("int renameat2(int,const char*,int,const char*,unsigned int);"); exit(1); } catch (Throwable $unavailable) {}'
-          python tests/file_operations_persistent.py DurableOperations.test_persistent_directory_copy_move_trash_restore DurableOperations.test_streamed_move_across_inventory_sizes DurableOperations.test_merge_policies_and_copy_independence DurableOperations.test_merge_move_crash_and_stale_preview DurableOperations.test_merge_type_conflicts_and_single_file_keep_both
-          python tests/media_library.py MediaLibraryTest.test_zip_roundtrip_and_limits MediaLibraryTest.test_extract_recovers_after_directory_publication MediaLibraryTest.test_batch_rename_and_undo
-          python tests/file_manager.py Web.test_paginated_guards_bounded_batch_and_replay
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 0a5c2ff17a1a35624d3ca2322e70a12595e1e35e
-          path: .ci-baseline
-          persist-credentials: false
-      - name: Shared writers and existing state
-        run: |
-          python tests/file_operations_persistent.py DurableOperations.test_downloader_reservations_aliases_and_destination_conflict DurableOperations.test_source_disappearing_and_mutated_directory DurableOperations.test_streamed_move_detects_nested_change_and_cancels
-          python tests/file_operations_persistent.py DurableOperations.test_merge_policies_and_copy_independence DurableOperations.test_merge_move_crash_and_stale_preview DurableOperations.test_merge_type_conflicts_and_single_file_keep_both DurableOperations.test_merge_paused_copy_cancels_before_replacement
-          python tests/uploads.py --baseline-root .ci-baseline UploadTests.test_shared_reservations_and_destination_race UploadTests.test_upgrade_preserves_prior_operations_and_partial
-          python tests/media_library.py --baseline-root .ci-baseline MediaLibraryTest.test_batch_rename_and_undo MediaLibraryTest.test_extract_recovers_after_directory_publication MediaLibraryTest.test_upgrade_preserves_prior_upload_and_jobs
-          python tests/file_manager.py Web.test_package_smoke_completed_history_and_reuse Web.test_paginated_guards_bounded_batch_and_replay Web.test_durable_batch_rejects_full_selection_before_mutation
-      - name: Large directories and remaining loopback regressions
-        if: runner.os == 'Linux' && matrix.php == '8.3'
-        env:
-          HFF_LARGE_MOVE: '1'
-          HFF_TEST_PHP_ONLY: '1'
-        run: |
-          python tests/file_operations_persistent.py DurableOperations.test_streamed_move_across_inventory_sizes
-          python tests/uploads.py UploadTests.test_resume_replay_conflict_wrong_source_and_cancel
-          python tests/optimizer_web.py
-      - name: Durable bulk and streamed directory Copy (PHP only)
-        if: runner.os == 'Linux' && matrix.php == '8.3'
-        env:
-          HFF_LARGE_BATCH: '1'
-          HFF_COPY_SIZES: '50000,10000,25000'
-          HFF_TEST_PHP_ONLY: '1'
-          HOSTFILEFORGE_DIRECTORY_MODE: standard
-        run: |
-          php -d memory_limit=128M -d ffi.enable=false -d disable_functions=proc_open,exec,shell_exec,system,passthru,popen -r 'if (PHP_INT_SIZE !== 8 || ini_get("memory_limit") !== "128M" || function_exists("proc_open") || function_exists("exec") || function_exists("shell_exec") || function_exists("system") || function_exists("passthru") || function_exists("popen")) exit(1); try { FFI::cdef("int renameat2(int,const char*,int,const char*,unsigned int);"); exit(1); } catch (Throwable $unavailable) {}'
-          evidence="$RUNNER_TEMP/hff-m72-evidence"
-          mkdir -p "$evidence"
-          HFF_FILE_OPERATION_MEMORY=128M python tests/file_operations_persistent.py --evidence "$evidence/linux-acceptance.jsonl" DurableOperations.test_durable_bulk_capacity_replay_and_trash DurableOperations.test_durable_bulk_partial_cancel_and_retry DurableOperations.test_streamed_copy_independent_large_directory DurableOperations.test_streamed_copy_cancel_and_source_validation DurableOperations.test_streamed_copy_large_leaf_checkpoints_and_publication_crash
-      - name: Scaled recursive merge and recovery (PHP only)
-        if: runner.os == 'Linux' && matrix.php == '8.3'
-        env:
-          HFF_MERGE_SIZES: '50000'
-          HFF_TEST_PHP_ONLY: '1'
-          HFF_FILE_OPERATION_MEMORY: 128M
-          HOSTFILEFORGE_DIRECTORY_MODE: standard
-        run: |
-          python tests/file_operations_persistent.py --evidence "$RUNNER_TEMP/hff-m72-evidence/linux-merge.jsonl" \
-            DurableOperations.test_large_merge_recovery_and_stale_approval \
-            DurableOperations.test_large_merge_external_writer_and_disk_retry \
-            DurableOperations.test_large_merge_preview_expiry_type_conflict_and_pages \
-            DurableOperations.test_large_merge_source_removal_and_destination_change_after_approval DurableOperations.test_large_merge_scale
-      - name: Preserve synthetic acceptance evidence
-        if: runner.os == 'Linux' && matrix.php == '8.3' && !cancelled()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: backend-scalability-evidence
-          path: ${{ runner.temp }}/hff-m72-evidence/
-          if-no-files-found: error
-          retention-days: 7
-      - name: ZIP runtime
-        run: |
-          python tests/media_library.py MediaLibraryTest.test_archive_total_integer_boundaries MediaLibraryTest.test_archive_limits_are_configured_and_checked MediaLibraryTest.test_zip_roundtrip_and_limits
-          python tests/media_library.py MediaLibraryTest.test_worker_rejects_invalid_cli_arguments
-      - name: Release archives, Markdown links and credential scan
-        run: |
-          mkdir -p .ci-output
-          python ops/package_release.py --output .ci-output/HostFileForge_Release.zip --manifest .ci-output/RELEASE_MANIFEST.json
-          python ops/package_release.py --public --output .ci-output/HostFileForge_Public_Source.zip --manifest .ci-output/PUBLIC_SOURCE_MANIFEST.json
-          python -m zipfile -t .ci-output/HostFileForge_Release.zip
-          python -m zipfile -t .ci-output/HostFileForge_Public_Source.zip
-
-      - name: Report Linux non-loopback ingress
-        if: runner.os == 'Linux' && !cancelled()
-        run: |
-          rx=$(awk '$1 ~ /:/ && $1 != "lo:" {total += $2} END {printf "%.0f\n",total}' /proc/net/dev)
-          printf 'HostFileForge measured ingress bytes: %s\n' "$((rx - $(cat "$RUNNER_TEMP/hff-rx-start")))"
-      - name: Report Windows adapter ingress
-        if: runner.os == 'Windows' && !cancelled()
-        shell: pwsh
-        run: |
-          $received = [long](Get-NetAdapterStatistics | Measure-Object ReceivedBytes -Sum).Sum
-          $start = [long](Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'hff-rx-start'))
-          Write-Host "HostFileForge measured ingress bytes: $($received - $start)"
-
-  browser-smoke:
+  publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 55
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_SHA: 3d094564614260376c531a44757ca991f3f99bf2
+      CI_RUN: '50267019296'
+      RELEASE_TAG: v0.9.0-beta.2
     steps:
-      - name: Record Linux network baseline
-        run: awk '$1 ~ /:/ && $1 != "lo:" {rx += $2} END {printf "%.0f\n",rx}' /proc/net/dev > "$RUNNER_TEMP/hff-rx-start"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Wait for final commit CI
+        shell: bash
+        run: |
+          set -euo pipefail
+          finished=false
+          for i in $(seq 1 100); do
+            read -r status conclusion head < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" --jq '[.status, (.conclusion // "-"), .head_sha] | @tsv')
+            test "$head" = "$RELEASE_SHA"
+            if [ "$status" = completed ]; then
+              test "$conclusion" = success
+              finished=true
+              break
+            fi
+            sleep 30
+          done
+          test "$finished" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
-      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
-        with:
-          php-version: '8.3'
-          extensions: curl, fileinfo, zip
-          coverage: none
-          tools: none
-      - name: Prepare mission test workspace
+      - name: Build and verify reproducible packages
+        shell: bash
         run: |
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          scratch = Path(os.environ["RUNNER_TEMP"]) / "hostfileforge-m72"
-          scratch.mkdir(exist_ok=True)
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
-              environment.write(f"HFF_TEST_SCRATCH={scratch}\n")
-          PY
-      - name: Use runner browser and verify the accessibility checker
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          mkdir -p "$RUNNER_TEMP/release-a" "$RUNNER_TEMP/release-b"
+          for dir in "$RUNNER_TEMP/release-a" "$RUNNER_TEMP/release-b"; do
+            python ops/package_release.py --output "$dir/HostFileForge_Release.zip" --manifest "$dir/RELEASE_MANIFEST.json"
+            python ops/package_release.py --public --output "$dir/HostFileForge_Public_Source.zip" --manifest "$dir/PUBLIC_SOURCE_MANIFEST.json"
+          done
+          for name in HostFileForge_Release.zip HostFileForge_Public_Source.zip RELEASE_MANIFEST.json PUBLIC_SOURCE_MANIFEST.json; do
+            cmp "$RUNNER_TEMP/release-a/$name" "$RUNNER_TEMP/release-b/$name"
+          done
+          cd "$RUNNER_TEMP/release-a"
+          sha256sum HostFileForge_Release.zip HostFileForge_Public_Source.zip RELEASE_MANIFEST.json PUBLIC_SOURCE_MANIFEST.json > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Publish beta prerelease
+        shell: bash
         run: |
-          browser=$(command -v google-chrome || command -v chromium)
-          test -x "$browser"
-          "$browser" --version
-          node -e 'if (typeof WebSocket !== "function") process.exit(1)'
-          printf 'HFF_BROWSER=%s\n' "$browser" >> "$GITHUB_ENV"
-          cd "$RUNNER_TEMP"
-          curl --proto '=https' --fail --silent --show-error --location --max-filesize 600000 \
-            --output axe.min.js 'https://cdn.jsdelivr.net/npm/axe-core@4.10.3/axe.min.js'
-          printf '880970c081707360e64f34cea25ff91892f5bc95675b0776925b9709dd8a68bb  axe.min.js\n' | sha256sum --check
-      - name: PHP dashboard, shell, RTL and accessibility smoke
-        env:
-          HFF_TEST_CHROME_NO_SANDBOX: '1'
-        run: |
-          python tests/application_shell.py \
-            --chrome "$HFF_BROWSER" \
-            --axe "$RUNNER_TEMP/axe.min.js" --file-manager
-      - name: Unified transfer and Trash touch workflows
-        env:
-          HFF_TEST_CHROME_NO_SANDBOX: '1'
-        run: |
-          python tests/application_shell.py \
-            --chrome "$HFF_BROWSER" \
-            --axe "$RUNNER_TEMP/axe.min.js" --transfers-only Shell.test_browser
-      - name: Media Library, Optimizer and Diagnostics touch workflows
-        env:
-          HFF_TEST_CHROME_NO_SANDBOX: '1'
-        run: |
-          python tests/application_shell.py \
-            --chrome "$HFF_BROWSER" \
-            --axe "$RUNNER_TEMP/axe.min.js" --tools-only Shell.test_browser
-      - name: Report Linux non-loopback ingress
-        if: ${{ !cancelled() }}
-        run: |
-          rx=$(awk '$1 ~ /:/ && $1 != "lo:" {total += $2} END {printf "%.0f\n",total}' /proc/net/dev)
-          printf 'HostFileForge measured ingress bytes: %s\n' "$((rx - $(cat "$RUNNER_TEMP/hff-rx-start")))"
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite."
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          ## HostFileForge v0.9.0-beta.2
+
+          A self-hosted PHP workspace for resumable transfers and server file management.
+
+          - Resumable remote downloads and chunked browser uploads.
+          - Queued file operations, recursive merge, Trash and recovery.
+          - Media Library, hosting diagnostics and optimizer.
+          - English and Persian interfaces with responsive layouts.
+
+          This is a beta prerelease. Real-host validation is partial; test on a staging installation, verify access controls and keep backups before production use.
+
+          Download the installation package and verify its SHA-256 using the accompanying SHA256SUMS file. The public source archive and per-file manifests are provided separately.
+
+          Documentation: [English](https://github.com/HosseinForge/HostFileForge/blob/main/docs/en/installation.md) · [فارسی](https://github.com/HosseinForge/HostFileForge/blob/main/docs/fa/installation.md)
+          NOTES
+          cd "$RUNNER_TEMP/release-a"
+          gh release create "$RELEASE_TAG" HostFileForge_Release.zip HostFileForge_Public_Source.zip RELEASE_MANIFEST.json PUBLIC_SOURCE_MANIFEST.json SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$RELEASE_SHA" --prerelease --latest=false --title "HostFileForge v0.9.0-beta.2" --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,targetCommitish,url,assets
