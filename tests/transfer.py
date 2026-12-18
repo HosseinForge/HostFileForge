@@ -58,6 +58,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         route = urllib.parse.urlsplit(self.path).path
         server = self.server
+        if route == '/filename-header-only':
+            with server.guard:
+                server.get_count += 1
+            self.reply(200, [('Content-Disposition', 'attachment; filename="synthetic-video.mkv"'),
+                             ('Content-Length', 0)])
+            return
         with server.guard:
             server.get_count += 1
             server.range_count += int(self.headers.get("Range") is not None)
@@ -332,6 +338,11 @@ class TransferTest(unittest.TestCase):
         self.assertEqual((self.h.downloads / f"{uid}.mkv").stat().st_size, size)
         self.assertEqual(digest(self.h.downloads / f"{uid}.mkv"), expected)
         self.assertFalse((self.h.downloads / f"{uid}.mkv.part").exists())
+
+    def test_filename_from_get_headers_when_head_rejected(self):
+        result = self.h.call('filename', '-', self.h.origin + '/filename-header-only')
+        self.assertEqual(result['filename'], 'synthetic-video.mkv')
+        self.assertEqual(self.s.bytes_sent, 0)
 
     def test_disconnect_matrix(self):
         size = 10 * MIB
