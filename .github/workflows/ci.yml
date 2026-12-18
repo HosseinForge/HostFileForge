@@ -20,7 +20,7 @@ jobs:
       - name: Filename lookup on local fixtures
         run: |
           php -l lib/Downloader.php
-          python tests/transfer.py TransferTest.test_filename_from_get_headers_when_head_rejected TransferTest.test_filename_from_head_without_get TransferTest.test_filename_fallback_and_ambiguous_path TransferTest.test_filename_rejects_unsafe_header_and_uses_safe_url TransferTest.test_head_redirect_and_ignored_range
+          python tests/transfer.py TransferTest.test_filename_from_get_headers_when_head_rejected TransferTest.test_filename_from_head_without_get TransferTest.test_filename_fallback_and_ambiguous_path TransferTest.test_filename_rejects_unsafe_header_and_uses_safe_url TransferTest.test_filename_keeps_private_destination_and_redirect_blocked TransferTest.test_head_redirect_and_ignored_range TransferTest.test_policy_checks
       - name: Browser filename and touch workflow
         env:
           HFF_TEST_CHROME_NO_SANDBOX: '1'

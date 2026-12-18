@@ -376,6 +376,12 @@ class TransferTest(unittest.TestCase):
         result = self.h.call('filename', '-', self.h.origin + '/safe-name.mkv')
         self.assertEqual(result['filename'], 'safe-name.mkv')
 
+    def test_filename_keeps_private_destination_and_redirect_blocked(self):
+        for source in ('http://127.0.0.1/secret.mkv', self.h.origin + '/protected-redirect'):
+            with self.subTest(source=source):
+                result = self.h.call('filename', '-', source)
+                self.assertEqual(result['error'], 'blocked_destination')
+
     def test_disconnect_matrix(self):
         size = 10 * MIB
         self.h.configure(connect_seconds=30, stall_seconds=60, slice_seconds=180)
