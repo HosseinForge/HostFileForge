@@ -19,7 +19,11 @@ import transfer
 
 
 class UploadTests(unittest.TestCase):
-    setUp = browser.BrowserTest.setUp
+    def setUp(self):
+        # The baseline must initialize storage before the upgraded app serves a request.
+        self.socket_ready_only = self._testMethodName == 'test_upgrade_preserves_prior_operations_and_partial'
+        browser.BrowserTest.setUp(self)
+
     stop = staticmethod(browser.BrowserTest.stop)
     signed_in = browser.BrowserTest.signed_in
     request = browser.BrowserTest.request
@@ -374,7 +378,10 @@ class UploadTests(unittest.TestCase):
         copy_state, = self.h.state.rglob(paused['id'] + '.job')
         paused_before = copy_state.read_bytes()
         self.assertFalse((self.h.state / 'uploads').exists())
+        policy = self.h.downloads / '.htaccess'
+        previous_policy = policy.read_bytes()
         self.login()
+        self.assertEqual(policy.read_bytes(), previous_policy)
         job = self.create('new-after-upgrade.mkv', b'upgrade fixture')
         self.send(job['id'], raw=b'upgrade fixture')
         for _ in range(10):
