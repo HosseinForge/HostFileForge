@@ -19,6 +19,19 @@ SetHandler default-handler
 </IfModule>
 APACHE;
 
+    private const PREVIOUS_DOWNLOAD_POLICY = <<<'APACHE'
+Options -Indexes -ExecCGI -MultiViews
+AcceptPathInfo Off
+SetHandler default-handler
+
+<FilesMatch "(?i)(^\.|\.(?:part|php[0-9]*|pht(?:ml)?|phar|cgi|fcgi|shtml|inc|asp[x]?|jsp|pl|py|rb|html?|xhtml|svgz?|[cm]?js|wasm|xslt?|hta|exe|dll|bat|cmd|ps1|sh|com|msi|vbs)(?:\.|$))">
+    Require all denied
+</FilesMatch>
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+</IfModule>
+APACHE;
+
     private const PATHS = ['state' => 'state_dir', 'download' => 'download_dir', 'legacy' => 'legacy_meta_dir'];
 
     public static function ensure(): void
@@ -364,7 +377,8 @@ APACHE;
 
     public static function legacyDownloadPolicyMatches(string $actual): bool
     {
-        return self::policyMatches($actual, self::LEGACY_DOWNLOAD_POLICY);
+        return self::policyMatches($actual, self::PREVIOUS_DOWNLOAD_POLICY)
+            || self::policyMatches($actual, self::LEGACY_DOWNLOAD_POLICY);
     }
 
     public static function policyMatches(string $actual, string $expected): bool

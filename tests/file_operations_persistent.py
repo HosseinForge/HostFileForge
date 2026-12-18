@@ -32,15 +32,15 @@ class DurableOperations(unittest.TestCase):
         self.marker = self.h.path / 'file-operation-crash'
         self.call('overview')
 
-    def command(self, *args):
+    def command(self, *args, runtime=None):
         restricted = (['-d', 'ffi.enable=false', '-d',
                        'disable_functions=proc_open,exec,shell_exec,system,passthru,popen']
                       if os.environ.get('HFF_TEST_PHP_ONLY') else [])
         return [transfer.PHP, *restricted, '-d', 'memory_limit=' + os.environ.get('HFF_FILE_OPERATION_MEMORY', '64M'), '-d', 'max_execution_time=0',
-                str(DRIVER), str(transfer.ROOT), *map(str, args)]
+                str(DRIVER), str(runtime or transfer.ROOT), *map(str, args)]
 
-    def call(self, *args, rejected=False, ffi=None):
-        command = self.command(*args)
+    def call(self, *args, rejected=False, ffi=None, runtime=None):
+        command = self.command(*args, runtime=runtime)
         if ffi is not None:
             command[1:1] = ['-d', f'ffi.enable={ffi}']
         process = subprocess.run(command, env=self.h.env, cwd=transfer.ROOT,
@@ -84,10 +84,10 @@ class DurableOperations(unittest.TestCase):
         self.assertEqual(job['state'], expected, job)
         return job
 
-    def crash(self, identifier, point, offset=0, managed=False, control=None):
+    def crash(self, identifier, point, offset=0, managed=False, control=None, runtime=None):
         if self.marker.exists():
             self.marker.unlink()
-        with subprocess.Popen(self.command('run-to-fault', identifier, 8, point, offset),
+        with subprocess.Popen(self.command('run-to-fault', identifier, 8, point, offset, runtime=runtime),
                               env=self.h.env, cwd=transfer.ROOT, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE) as process:
             try:
@@ -519,6 +519,102 @@ class DurableOperations(unittest.TestCase):
                         'inventory_ms','merge_plan_ms','validation_ms','journal_ms','committed_bytes','verified_bytes',
                         'metadata_bytes','moved_files','copied_files','replaced_files','skipped_files')})
 
+    def test_large_merge_resumes_multichunk_replacement(self):
+        sizes = tuple(map(int, os.environ.get('HFF_AUDIT_MERGE_MIB', '10').split(',')))
+        for mib in sizes:
+            self.assertIn(mib, (10, 100))
+            with self.subTest(copy_mib=mib):
+                self.h.configure(file_copy_checkpoint_bytes=2 * transfer.MIB)
+                source = self.root / f'checkpoint-source-{mib}'
+                target = self.root / f'checkpoint-target-{mib}'
+                source.mkdir()
+                target.mkdir()
+                original, previous = source / 'shared.mkv', target / 'shared.mkv'
+                with original.open('wb') as stream:
+                    for index in range(mib):
+                        stream.write(hashlib.shake_128(index.to_bytes(4, 'little')).digest(transfer.MIB))
+                previous.write_bytes(b'previous-content' * 53779)
+                unique = target / 'destination-only.mkv'
+                unique.write_bytes(b'keep this separate')
+                expected, old = transfer.digest(original), transfer.digest(previous)
+                started = time.monotonic()
+                job = self.prepare_large_merge('copy', source.name, target.name, 'merge_overwrite')
+                if mib == 100:
+                    self.crash(job['id'], 'large_merge_plan_hash_checkpoint')
+                    self.assertEqual(transfer.digest(previous), old)
+                self.finish(job['id'], 'awaiting_approval')
+                prepare = time.monotonic() - started
+                self.assertEqual(transfer.digest(previous), old)
+                started = time.monotonic()
+                self.approve_large_merge(job)
+                if mib == 100:
+                    self.crash(job['id'], 'large_merge_validation_hash_checkpoint')
+                    self.assertEqual(transfer.digest(previous), old)
+                self.crash(job['id'], 'after_payload_sync')
+                self.assertEqual(transfer.digest(previous), old)
+                self.crash(job['id'], 'large_merge_after_displace')
+                self.assertFalse(previous.exists())
+                staging = self.h.state / 'file-manager' / 'durable' / 'staging'
+                backup = staging / (job['id'] + '.merge-prior')
+                self.assertEqual(transfer.digest(backup), old)
+                self.assertEqual(transfer.digest(staging / job['id']), expected)
+                self.assertEqual(transfer.digest(original), expected)
+                self.crash(job['id'], 'merge_after_publish')
+                self.assertEqual(transfer.digest(previous), expected)
+                self.assertEqual(transfer.digest(backup), old)
+                completed = self.finish(job['id'])
+                self.assertFalse(backup.exists())
+                self.assertEqual(transfer.digest(previous), expected)
+                self.assertEqual(transfer.digest(original), expected)
+                self.assertNotEqual(original.stat().st_ino, previous.stat().st_ino)
+                self.assertEqual(unique.read_bytes(), b'keep this separate')
+                self.assertEqual(completed['committed_bytes'], mib * transfer.MIB)
+                self.assertEqual(completed['verified_bytes'], mib * transfer.MIB)
+                self.evidence('mission08_merge_replacement', size_mib=mib, sha256=expected,
+                              prior_sha256=old, copied=completed['committed_bytes'],
+                              peak_slice_ms=completed.get('peak_slice_ms'),
+                              manifest_bytes=completed.get('merge_manifest_bytes'),
+                              plan_bytes=completed.get('merge_plan_bytes'),
+                              preparation_seconds=round(prepare, 3),
+                              execution_seconds=round(time.monotonic() - started, 3))
+
+    def test_upgrade_preserves_mission072_active_merge(self):
+        if not OPTIONS.baseline_root:
+            self.skipTest('Pass the exact Mission 07.2 baseline checkout')
+        old = Path(OPTIONS.baseline_root).resolve(strict=True)
+        source = self.root / 'upgrade-merge-source'
+        target = self.root / 'upgrade-merge-target'
+        source.mkdir()
+        target.mkdir()
+        original = source / 'shared.mkv'
+        previous = target / 'shared.mkv'
+        original.write_bytes(hashlib.shake_128(b'approved upgrade source').digest(10 * transfer.MIB))
+        previous.write_bytes(hashlib.shake_128(b'protected upgrade destination').digest(2 * transfer.MIB))
+        expected, preserved = transfer.digest(original), transfer.digest(previous)
+        job = self.call('large-merge-prepare', 'move', source.name, target.name, 'merge_overwrite',
+                        secrets.token_hex(16), runtime=old)
+        job = self.call('run-batch', job['id'], 4, runtime=old)
+        self.assertEqual(job['state'], 'awaiting_approval', job)
+        preview = self.call('large-merge-review', job['id'], runtime=old)
+        self.call('large-merge-approve', job['id'], preview['token'], 'yes', runtime=old)
+        self.crash(job['id'], 'large_merge_after_displace', runtime=old)
+        queue = self.h.state / 'file-manager' / 'durable'
+        self.assertTrue(list((queue / 'copy-pages' / job['id']).glob('merge-plan-*.json')))
+        self.assertTrue((queue / 'jobs' / (job['id'] + '.merge')).is_file())
+        backup = queue / 'staging' / (job['id'] + '.merge-prior')
+        self.assertEqual(transfer.digest(backup), preserved)
+        self.assertEqual(transfer.digest(original), expected)
+        self.assertFalse(previous.exists())
+        self.crash(job['id'], 'merge_after_source_removal')
+        self.assertFalse(original.exists())
+        result = self.finish(job['id'])
+        self.assertEqual(transfer.digest(previous), expected)
+        self.assertFalse(backup.exists())
+        self.assertEqual(result['committed_bytes'], 0)
+        self.assertEqual(result['metadata_bytes'], 10 * transfer.MIB)
+        self.evidence('mission08_upgrade_merge', sha256=expected, prior_sha256=preserved,
+                      plan_retained=True, checkpoint_retained=True, payload_copied=0)
+
     def test_large_merge_recovery_and_stale_approval(self):
         source = self.root / 'recovery-source'
         target = self.root / 'recovery-target'
@@ -685,7 +781,7 @@ class DurableOperations(unittest.TestCase):
         extra = source / 'alone.mkv'
         extra.write_bytes(b'no publication before approval')
         job = self.prepare_large_merge('copy', source.name, target.name, 'merge_overwrite')
-        failure = self.call('step', job['id'], 4, 'large_merge_plan_page', 0, 'fm_queue_storage')
+        failure = self.call('run-to-fault', job['id'], 4, 'large_merge_plan_page', 0, 'fm_queue_storage')
         self.assertEqual(failure['state'], 'recovery_required')
         self.assertEqual(failure['reason'], 'fm_queue_storage')
         self.assertFalse((target / extra.name).exists())

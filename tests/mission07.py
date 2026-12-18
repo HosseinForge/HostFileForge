@@ -275,7 +275,11 @@ class Localization(browser.BrowserTest):
                 assets.rmdir()
 
 
-class EnvironmentWeb(browser.BrowserTest):
+class EnvironmentWeb(unittest.TestCase):
+    setUp = browser.BrowserTest.setUp
+    stop = staticmethod(browser.BrowserTest.stop)
+    request = browser.BrowserTest.request
+
     def configure_environment(self):
         private_file = self.h.path / 'server-private.env'
         hash_value = self.h.config['password_hash']

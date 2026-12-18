@@ -191,6 +191,9 @@ final class DirectoryMergeWorkflow
             unset($this->state['plan_buffer'], $this->state['ancestors'], $this->state['plan_pages']);
         }
         ($this->commit)();
+        if (isset($this->state['plan_check']['cursor'])) {
+            ($this->fault)('large_merge_plan_hash_checkpoint');
+        }
         return $index === $total;
     }
 
@@ -248,6 +251,9 @@ final class DirectoryMergeWorkflow
         }
         $this->state['validated'] = $index;
         ($this->commit)();
+        if (isset($this->state['validation_check']['cursor'])) {
+            ($this->fault)('large_merge_validation_hash_checkpoint');
+        }
         return $index === $manifest->count();
     }
 

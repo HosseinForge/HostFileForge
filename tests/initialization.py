@@ -105,6 +105,18 @@ class StorageInitialization(unittest.TestCase):
         self.assertEqual(self.initialize().returncode, 0)
         self.assertEqual(path.read_bytes(), conflict)
 
+    def test_mission072_download_policy_is_preserved_on_upgrade(self):
+        self.assertTrue(self.policy.startswith(b'Options None\n'))
+        self.public.mkdir(parents=True)
+        path = self.public / '.htaccess'
+        prior = self.policy.replace(b'Options None\n', b'Options -Indexes -ExecCGI -MultiViews\n', 1)
+        path.write_bytes(prior)
+        before = (path.stat().st_ino, path.stat().st_mtime_ns)
+        result = self.initialize()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.read_bytes(), prior)
+        self.assertEqual((path.stat().st_ino, path.stat().st_mtime_ns), before)
+
     def test_previous_stock_download_policy_is_preserved_on_upgrade(self):
         self.public.mkdir(parents=True)
         path = self.public / '.htaccess'

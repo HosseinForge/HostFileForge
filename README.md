@@ -26,7 +26,7 @@ HostFileForge is a self-hosted PHP panel for file transfer, storage management a
 
 ## Install
 
-The architectural minimum is 64-bit PHP 8.1. Windows and Ubuntu CI test PHP 8.3, 8.4 and 8.5. The beta.1 baseline passed all six jobs. See the [current CI history](https://github.com/HosseinForge/HostFileForge/actions/workflows/ci.yml) and [installation compatibility table](docs/en/installation.md).
+The architectural minimum is 64-bit PHP 8.1. The CI matrix covers PHP 8.3, 8.4 and 8.5 on Windows and Ubuntu. Check the [CI history](https://github.com/HosseinForge/HostFileForge/actions/workflows/ci.yml) for the status of the exact commit and the [compatibility table](docs/en/installation.md) for requirements.
 
 Extract the installation ZIP into the application directory, create private configuration outside every document root and set the administrator password using the CLI setup tool. Configure the web server before exposing the panel. Run `php worker.php --scheduled --budget=45` from the account scheduler with the same configuration as Web.
 
@@ -36,7 +36,7 @@ Extract the installation ZIP into the application directory, create private conf
 
 ## Beta limits
 
-Check shared-hosting support with the diagnostics page, then verify the effective Web, CLI and Cron configuration on staging. Measure account quota, request limits and I/O under the actual host policy. The beta has no final cPanel/LiteSpeed acceptance. ZIP extraction is bounded and ZIP64 is unavailable.
+Check shared-hosting support with the diagnostics page, then verify the effective Web, CLI and Cron configuration on staging. Measure account quota, request limits and I/O under the actual host policy. Real-host validation is partial; validate public file access and private storage before use. ZIP operations are bounded and ZIP64 is unavailable. See [directory operations](docs/en/directory-operations.md) for merge, recovery and filesystem limitations.
 
 ## Contributing and license
 

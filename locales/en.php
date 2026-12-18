@@ -6,6 +6,7 @@ return [
     'fm.selectionMax' => 'Selection limit is {count} items.',
     'fm.mergeBackground' => 'Prepare preview in the queue',
     'fm.mergeSingleReview' => 'Select one source folder for a background merge preview.',
+    'fm.directCopyTimeout' => 'Direct Copy reached its time limit. Complete recovery before retrying the copy in the queue.',
     'fm.mergePreparing' => 'Preparing a complete directory merge preview.',
     'fm.mergeOpenReview' => 'View merge progress and review',
     'fm.mergeFoldersOnly' => 'Background merge requires two available folders on the same filesystem.',

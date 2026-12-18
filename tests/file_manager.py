@@ -136,6 +136,21 @@ class Operations(unittest.TestCase):
         self.assertFalse((self.dl / 'target/changed.mkv').exists())
         self.assertEqual(self.call('copy', source.name, 'target/changed.mkv')['status'], 'success')
 
+    def test_direct_copy_deadline_reports_timeout_and_recovers(self):
+        source = self.write('deadline.mkv', b'copy' * (MIB // 2))
+        expected = transfer.digest(source)
+        target = self.dl / 'target/deadline.mkv'
+        result = self.call('copy', source.name, 'target/deadline.mkv', 'during_copy', 'slow')
+        self.assertEqual(result['status'], 'recovery_required', result)
+        self.assertEqual(result['reason'], 'fm_time_limit', result)
+        self.assertTrue(result['recovery_required'])
+        self.assertFalse(target.exists())
+        self.assertEqual(transfer.digest(source), expected)
+        self.recover('failed')
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(transfer.digest(source), expected)
+        self.assertFalse(target.exists())
+
     def test_crash_recovery_and_reservation(self):
         source = self.write('source.mkv', b'original')
         self.crash('copy', source.name, 'copy.mkv', 'before_publish', lambda: self.assertEqual(

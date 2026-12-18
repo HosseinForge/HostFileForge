@@ -1,4 +1,4 @@
-Options -Indexes -ExecCGI -MultiViews
+Options None
 AcceptPathInfo Off
 SetHandler default-handler
 

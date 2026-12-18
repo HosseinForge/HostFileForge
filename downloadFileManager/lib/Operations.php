@@ -120,7 +120,12 @@ final class FileManagerOperations
                     return $this->recordResult($record, 'failed', $reason, $failure instanceof JobError
                         ? $failure->getMessage() : 'عملیات فایل کامل نشد.');
                 } catch (Throwable $cleanupFailure) {
-                    $reason = 'fm_cleanup';
+                    if ($reason === 'fm_time_limit' && $cleanupFailure instanceof JobError
+                        && $cleanupFailure->reason === 'fm_time_limit') {
+                        $message = $action === 'copy' ? t('fm.directCopyTimeout') : $failure->getMessage();
+                    } else {
+                        $reason = 'fm_cleanup';
+                    }
                 }
             }
             if ($reason === 'fm_publish') {
@@ -130,8 +135,8 @@ final class FileManagerOperations
                     // Keep the reservation when we cannot prove what changed.
                 }
             }
-            $result = $this->result($record, 'recovery_required', $reason, $failure instanceof JobError
-                ? $failure->getMessage() : $this->needsRecovery()->getMessage(), $private);
+            $result = $this->result($record, 'recovery_required', $reason, $message ?? ($failure instanceof JobError
+                ? $failure->getMessage() : $this->needsRecovery()->getMessage()), $private);
             FileManagerState::auditOutcome($record, $result);
             return $result;
         } finally {
