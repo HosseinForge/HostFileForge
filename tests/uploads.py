@@ -365,7 +365,8 @@ class UploadTests(unittest.TestCase):
         '''
         digest = self.h.source(2 * transfer.MIB)
         result = subprocess.run([transfer.PHP, '-r', code, '--', self.h.origin + '/media.mkv', digest],
-                                cwd=OPTIONS.baseline_root, env=self.h.env, check=True, capture_output=True, timeout=100)
+                                cwd=OPTIONS.baseline_root, env=self.h.env, check=False, capture_output=True, timeout=100)
+        self.assertEqual(result.returncode, 0, 'Baseline fixture setup failed: ' + result.stderr.decode('utf-8', errors='replace'))
         trash, paused = json.loads(result.stdout)
         self.assertEqual(trash['state'], 'completed')
         partial = self.h.downloads / 'older-download.mkv.part'
